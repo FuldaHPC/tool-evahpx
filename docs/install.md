@@ -50,8 +50,9 @@ Environment variables:
 | `HPX_PARCEL_LOG=<prefix>` | switch the log on. Process `r` writes `<prefix>.loc<r>.csv` (`r` = `OMPI_COMM_WORLD_RANK` or `PMIX_RANK`, else 0) |
 | `HPX_PARCEL_LOG_MAX_MB=<n>` | size cap of the file of one process (default 2048). Further events are dropped and a warning is printed at exit |
 
-Without `HPX_PARCEL_LOG` the log costs one test per hook. Events are collected in memory and appended to the file in blocks of
-8192 events.
+Without `HPX_PARCEL_LOG` the log costs one test per hook. Every thread collects its events in a buffer of its own, without a
+lock, and appends a full buffer to the file as a block of 8192 events. The lines of a file are therefore not in the order of
+time (the merge does not need it).
 
 File format (one event per line, times in microseconds since the epoch, `<id>` = `<msb>:<lsb>` of the parcel id in hex):
 
