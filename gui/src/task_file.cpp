@@ -8,6 +8,7 @@
 #include <QSet>
 #include <QList>
 #include <QPair>
+#include <QRegularExpression>
 
 #include <algorithm>
 #include <cstdlib>
@@ -123,6 +124,8 @@ void TaskFile::unload()
     m_wakes.clear();
     m_rowIndex.clear();
     m_rowWorker.clear();
+    m_tileHome.clear();
+    m_nameFamily.clear();
     m_hands.clear();
     m_handsBuilt = false;
     m_internalSlices = 0;
@@ -308,6 +311,40 @@ bool TaskFile::load(const QUrl &url)
     m_tmax = tmax;
     m_taskCount = int(tasks.size());
     m_localities = int(locs.size());
+    // name families: "av_gemm_12_5_3" and "av_gemm_3_1_0" share the colour of the first of them
+    {
+        static const QRegularExpression trailing(QStringLiteral("(_\\d+)+$"));
+        QHash<QString, int> first;
+        m_nameFamily.resize(m_names.size());
+        for (int i = 0; i < m_names.size(); ++i) {
+            QString key = m_names[i];
+            key.remove(trailing);
+            m_nameFamily[i] = key == m_names[i] ? i : first.value(key, i);
+            if (key != m_names[i] && !first.contains(key))
+                first.insert(key, i);
+        }
+    }
+    // tilemap.txt next to the task file (written by a Cholesky run): "generation placed row col worker" per tile, the last generation counts
+    {
+        QFile tm(QFileInfo(path).dir().filePath(QStringLiteral("tilemap.txt")));
+        if (tm.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            int last = -1;
+            QHash<quint32, int> home;
+            while (!tm.atEnd()) {
+                const QList<QByteArray> f = tm.readLine().simplified().split(' ');
+                if (f.size() != 5)
+                    continue;
+                const int gen = f[0].toInt(), i = f[2].toInt(), j = f[3].toInt(), w = f[4].toInt();
+                if (gen > last) {
+                    last = gen;
+                    home.clear();
+                }
+                if (gen == last && w >= 0)
+                    home.insert(quint32(i) << 16 | quint32(j), w);
+            }
+            m_tileHome = home;
+        }
+    }
     m_loaded = true;
     m_error.clear();
     emit changed();

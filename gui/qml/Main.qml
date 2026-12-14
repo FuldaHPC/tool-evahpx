@@ -315,6 +315,7 @@ ApplicationWindow {
         if (hist !== "")
             threadView.histKind = hist;
     }
+    function setLoadGroup(g) { threadView.loadGroup = g; }     // for the tests: threads per group on the load and memory pages
     function setFindingsScope(kind, idx, open) { threadView.setScope(kind, idx); threadView.openFinding = open; }     // for the tests: what the findings are about
     function setThreadOptions(chain, internal, perThread) {
         threadView.showChain = chain;

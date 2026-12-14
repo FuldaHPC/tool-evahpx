@@ -21,16 +21,94 @@ Item {
     property var phases: []                // the named and the unnamed stretches of the run (TaskFile.phases())
     property string scopeKind: "all"       // what the findings are about: "all" (whole run), "phase", "view" (the part that is shown)
     property int scopeIndex: -1
-    readonly property real scopeA: scopeKind === "phase" && scopeIndex >= 0 && scopeIndex < phases.length ? phases[scopeIndex].from : scopeKind === "view" ? viewA : (file ? file.tmin : 0)
-    readonly property real scopeB: scopeKind === "phase" && scopeIndex >= 0 && scopeIndex < phases.length ? phases[scopeIndex].to : scopeKind === "view" ? viewB : (file ? file.tmax : 1)
+    property var modes: []                 // stretches whose tasks share a name prefix (TaskFile.namePrefixes()), e.g. one per variant of a benchmark
+    readonly property real scopeA: scopeKind === "mode" && scopeIndex >= 0 && scopeIndex < modes.length ? modes[scopeIndex].from : scopeKind === "phase" && scopeIndex >= 0 && scopeIndex < phases.length ? phases[scopeIndex].from : scopeKind === "view" ? viewA : (file ? file.tmin : 0)
+    readonly property real scopeB: scopeKind === "mode" && scopeIndex >= 0 && scopeIndex < modes.length ? modes[scopeIndex].to : scopeKind === "phase" && scopeIndex >= 0 && scopeIndex < phases.length ? phases[scopeIndex].to : scopeKind === "view" ? viewB : (file ? file.tmax : 1)
     readonly property var scopes: {
         const l = [{label: "Whole run", kind: "all", idx: -1}];
         for (let i = 0; i < phases.length; ++i)
             l.push({label: (phases[i].named ? "named " : "unnamed ") + "+" + fmt(phases[i].from - file.tmin) + " – +" + fmt(phases[i].to - file.tmin), kind: "phase", idx: i});
+        for (let i = 0; i < modes.length; ++i)
+            l.push({label: modes[i].prefix + "_ (" + fmt(modes[i].to - modes[i].from) + ")", kind: "mode", idx: i});
         l.push({label: "Visible part", kind: "view", idx: -1});
         return l;
     }
-    property string panelMode: "findings"   // what the panel shows: "findings", "names" (a table of the task names) or "task" (the task that was clicked)
+    property string panelMode: "findings"   // what the panel shows: "findings", "names" (a table of the task names), "load" (work per thread) or "task" (the task that was clicked)
+    property var loadData: ({})
+    property var memData: ({})              // where the data of the tasks lie (TaskFile.memoryHome()), the "Memory" tab
+    readonly property int memGroup: loadGroup > 0 ? loadGroup : (loadGroupSize > 0 ? loadGroupSize : 8)   // the load page may not have counted the threads yet
+    onMemGroupChanged: if (panelMode === "memory" && file && file.loaded) memData = file.memoryHome(scopeA, scopeB, memGroup)
+    readonly property bool memOk: memData.ok === true
+    readonly property real memShare: memOk ? memData.local / memData.total : 0
+    readonly property var memCrowd: {      // the domains whose memory holds most of the data, when that is lopsided
+        if (!memOk)
+            return ({text: ""});
+        const nd = memData.domains, col = new Array(nd).fill(0);
+        let all = 0;
+        for (let i = 0; i < nd * nd; ++i) { col[i % nd] += memData.matrix[i]; all += memData.matrix[i]; }
+        const order = col.map((v, d) => ({d: d, v: v})).sort((x, y) => y.v - x.v);
+        let sum = 0, top = [];
+        for (const o of order) { if (sum >= 0.75 * all) break; sum += o.v; top.push(o.d); }
+        if (nd < 2 || top.length > nd / 2 || sum / all < 1.5 * top.length / nd)     // only when few domains hold far more than their share
+            return ({text: ""});
+        top.sort((x, y) => x - y);
+        return ({text: "The data pile up: the memory of domain" + (top.length > 1 ? "s " : " ") + top.join(", ") + " holds " + Math.round(100 * sum / all) + " % of all tiles the tasks use. Everybody queues at the same few fridges.", top: top});
+    }
+    function memMix(t) {        // orange (the data came from far away) to green (at home)
+        const a = [231, 111, 81], b = [46, 204, 113];
+        const c = a.map((v, i) => Math.round(v + (b[i] - v) * Math.max(0, Math.min(1, t))));
+        return Qt.rgba(c[0] / 255, c[1] / 255, c[2] / 255, 1);
+    }
+    property int loadGroup: -1              // threads per group on the load page: -1 the default (8 if that fits), 0 none
+    readonly property int loadThreads: { let n = 0; const rows = loadData.rows || []; for (const r of rows) if (r.loc === (rows.length ? rows[0].loc : 0)) ++n; return n; }
+    readonly property int loadGroupSize: loadGroup >= 0 ? (loadGroup > 0 && loadThreads % loadGroup === 0 && loadThreads / loadGroup >= 2 ? loadGroup : 0) : (loadThreads >= 16 && loadThreads % 8 === 0 ? 8 : 0)
+    readonly property var loadGroupChoices: {
+        const l = [{t: "none", g: 0}];
+        for (const g of [2, 4, 8, 12, 16, 24, 32, 48, 96])
+            if (loadThreads % g === 0 && loadThreads / g >= 2) l.push({t: String(g), g: g});
+        return l;
+    }
+    // the boxes of the load page: one per group of threads (the threads of a NUMA domain), each with the work of its threads
+    readonly property var loadBoxes: {
+        const rows = loadData.rows || [];
+        if (rows.length === 0) return [];
+        const g = loadGroupSize;
+        const byLoc = {};
+        for (const r of rows) (byLoc[r.loc] = byLoc[r.loc] || []).push(r);
+        const boxes = [], locs = Object.keys(byLoc);
+        for (const l of locs) {
+            const rs = byLoc[l], size = g > 0 ? g : rs.length;
+            for (let i = 0; i < rs.length; i += size) {
+                const part = rs.slice(i, i + size);
+                let sum = 0;
+                for (const r of part) sum += r.busy;
+                const name = (locs.length > 1 ? "L" + l + " " : "") + (g > 0 ? "threads " + part[0].worker + "–" + part[part.length - 1].worker : "all threads");
+                boxes.push({title: name, rows: part, mean: sum / part.length});
+            }
+        }
+        return boxes;
+    }
+    readonly property var loadStat: {
+        const rows = loadData.rows || [];
+        if (rows.length === 0) return ({ok: false});
+        let mx = 0, mn = 1e300, sum = 0;
+        for (const r of rows) { mx = Math.max(mx, r.busy); mn = Math.min(mn, r.busy); sum += r.busy; }
+        const mean = sum / rows.length;
+        let bmax = 0, bmin = 1e300, bi = 0, bj = 0;
+        for (let i = 0; i < loadBoxes.length; ++i) {
+            if (loadBoxes[i].mean > bmax) { bmax = loadBoxes[i].mean; bi = i; }
+            if (loadBoxes[i].mean < bmin) { bmin = loadBoxes[i].mean; bj = i; }
+        }
+        const grouped = loadGroupSize > 0 && loadBoxes.length > 1
+        const ratio = mn > 0 ? mx / mn : 99, boxRatio = bmin > 0 ? bmax / bmin : 99
+        // the verdict is about what is shown: groups when there are groups, else single threads
+        return ({ok: mx > 0, max: mx, min: mn, mean: mean, ratio: ratio, boxRatio: boxRatio, hiBox: bi, loBox: bj, grouped: grouped,
+                 spread: grouped ? boxRatio : ratio, sooner: Math.round(100 * (1 - mean / (grouped ? bmax : mx)))})
+    }
+    function mixGreen(t) {      // grey (nothing done) to green (the most work)
+        const a = [0.27, 0.27, 0.27], b = [0.18, 0.80, 0.44];
+        return Qt.rgba(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, 1);
+    }
     property var nameStats: []
     property int hiName: -1                  // the name that is marked in the rows (the others get dim), -1: none
     property string sortKey: "total"
@@ -43,7 +121,7 @@ Item {
         return l;
     }
     property int openFinding: -1           // the finding whose details are open
-    readonly property real panelW: !showFindings ? 0 : panelMode === "names" ? Math.min(600, Math.max(440, width * 0.42)) : Math.min(440, Math.max(300, width * 0.3))
+    readonly property real panelW: !showFindings ? 0 : (panelMode === "names" || panelMode === "memory") ? Math.min(600, Math.max(440, width * 0.42)) : Math.min(440, Math.max(300, width * 0.3))
     property bool showInternal: false     // the tasks of HPX itself (timers, AGAS, start and stop)
     property string selTask: ""
     property var selSlices: []
@@ -73,6 +151,7 @@ Item {
     // a run was loaded: the findings are about the whole run (a program often measures several parts: the phases are chips to look at one)
     function fileLoaded() {
         phases = file && file.loaded ? file.phases() : [];
+        modes = file && file.loaded ? file.namePrefixes() : [];
         scopeKind = "all";
         scopeIndex = -1;
         showFindings = file && file.loaded && file.sliceCount < 2000000;
@@ -81,6 +160,8 @@ Item {
     function updateFindings() {
         findings = showFindings && file && file.loaded && panelMode === "findings" ? file.findingsIn(scopeA, scopeB) : findings;
         nameStats = showFindings && file && file.loaded && panelMode === "names" ? file.nameStats(scopeA, scopeB) : nameStats;
+        loadData = showFindings && file && file.loaded && panelMode === "load" ? file.workerLoad(scopeA, scopeB) : loadData;
+        memData = showFindings && file && file.loaded && panelMode === "memory" ? file.memoryHome(scopeA, scopeB, memGroup) : memData;
         openFinding = -1;
         canvas.requestPaint();
         hist.requestPaint();
@@ -90,6 +171,10 @@ Item {
             findings = file && file.loaded ? file.findingsIn(scopeA, scopeB) : [];
         else if (panelMode === "names")
             nameStats = file && file.loaded ? file.nameStats(scopeA, scopeB) : [];
+        else if (panelMode === "load")
+            loadData = file && file.loaded ? file.workerLoad(scopeA, scopeB) : ({});
+        else if (panelMode === "memory")
+            memData = file && file.loaded ? file.memoryHome(scopeA, scopeB, memGroup) : ({});
         canvas.requestPaint();
         hist.requestPaint();
     }
@@ -98,8 +183,8 @@ Item {
     function setScope(kind, idx) {
         scopeKind = kind;
         scopeIndex = idx;
-        if (kind === "phase") {                 // look at the phase
-            const p = phases[idx], pad = (p.to - p.from) * 0.02;
+        if (kind === "phase" || kind === "mode") {                 // look at the phase or the variant
+            const p = kind === "mode" ? modes[idx] : phases[idx], pad = (p.to - p.from) * 0.02;
             viewA = p.from - pad;
             viewB = p.to + pad;
             clampView();
@@ -167,15 +252,30 @@ Item {
     }
     function maxScroll() { return Math.max(0, nRows * rowH - plotH); }
 
+    readonly property var nameFamily: file && file.loaded ? file.nameFamily : []
+    readonly property var nameHue: {        // a hue per name taken from the name itself, so a name has the same colour in every trace
+        const out = [];
+        if (!file || !file.loaded)
+            return out;
+        const names = file.names;
+        for (let i = 0; i < names.length; ++i) {
+            const key = names[i].replace(/(_\d+)+$/, "");      // the family, not its first member, so all traces agree
+            let h = 2166136261;
+            for (let c = 0; c < key.length; ++c) { h ^= key.charCodeAt(c); h = Math.imul(h, 16777619) >>> 0; }
+            out.push(((h >>> 0) * 0.618033988749895) % 1);
+        }
+        return out;
+    }
     function colorOf(idx) {
         if (idx < 0)
             return "#9a9a9a";
+
         const n = file.names[idx];
         if (n === "<unnamed task>")
             return "#707070";
         if (n === "background_work")
             return "#4a4a4a";
-        return Qt.hsla((idx * 0.381966) % 1, 0.6, 0.55, 1);
+        return Qt.hsla(idx < nameHue.length ? nameHue[idx] : (idx * 0.381966) % 1, 0.6, 0.55, 1);
     }
     function niceStep(range, maxTicks) {
         const raw = range / maxTicks, p = Math.pow(10, Math.floor(Math.log(raw) / Math.LN10)), f = raw / p;
@@ -556,7 +656,7 @@ Item {
             x: 12; y: 8
             spacing: 6
             Repeater {
-                model: [{t: root.findings.length > 0 ? "Findings (" + root.findings.length + ")" : "Findings", k: "findings"}, {t: "Names", k: "names"}, {t: "Task", k: "task"}]
+                model: [{t: root.findings.length > 0 ? "Findings (" + root.findings.length + ")" : "Findings", k: "findings"}, {t: "Names", k: "names"}, {t: "Load", k: "load"}].concat(root.file && root.file.hasTileMap ? [{t: "Memory", k: "memory"}] : []).concat([{t: "Task", k: "task"}])
                 delegate: Rectangle {
                     required property var modelData
                     readonly property bool on: root.panelMode === modelData.k
@@ -786,6 +886,300 @@ Item {
                         for (let d = 0; d < labels.length; ++d)
                             ctx.fillText(labels[d], Math.min(width - 22, Math.max(18, 6 + d * 4 * bw)), height - 4);
                     }
+                }
+            }
+        }
+
+        // work per thread: one box per group of threads (a NUMA domain), one square per thread, the greener the more it worked
+        Flickable {
+            id: loadPage
+            visible: root.panelMode === "load"
+            x: 6; y: parent.contentTop; width: parent.width - 12; height: parent.height - y - 6
+            contentHeight: loadCol.height + 16
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar {}
+            Column {
+                id: loadCol
+                x: 6; width: loadPage.width - 20
+                spacing: 10
+                Text {
+                    width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 15; font.bold: true
+                    color: !root.loadStat.ok ? "#bbbbbb" : root.loadStat.spread < 1.15 ? "#7ee2a8" : "#ffb454"
+                    text: !root.loadStat.ok ? "No work found in this part of the run."
+                        : root.loadStat.spread < 1.15 ? "All threads work about the same."
+                        : root.loadStat.grouped ? "Some groups of threads work much harder than others: " + root.loadBoxes[root.loadStat.hiBox].title + " does " + root.loadStat.boxRatio.toFixed(1) + "× the work of " + root.loadBoxes[root.loadStat.loBox].title + "."
+                        : "Some threads work " + root.loadStat.ratio.toFixed(1) + "× as much as others."
+                }
+                Text {
+                    visible: root.loadStat.ok
+                    width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 12; color: "#dddddd"
+                    text: root.loadStat.ok ? "The busiest thread worked " + root.fmt(root.loadStat.max) + ", the least busy " + root.fmt(root.loadStat.min) + ", on average " + root.fmt(root.loadStat.mean) + " (of " + root.fmt(root.loadData.window || 0) + " shown).\n"
+                        + (root.loadStat.spread >= 1.15 ? "If every thread did the average, the work could finish up to " + root.loadStat.sooner + " % sooner. The threads that do less wait for the busy ones." : "Nothing to gain from a fairer split.") : ""
+                }
+                Flow {
+                    visible: root.loadStat.ok && root.loadGroupChoices.length > 1
+                    width: parent.width; spacing: 5
+                    Text { text: "Threads per group:"; color: "#aaaaaa"; font.pixelSize: 11; height: 20; verticalAlignment: Text.AlignVCenter }
+                    Repeater {
+                        model: root.loadGroupChoices
+                        delegate: Rectangle {
+                            id: gchip
+                            required property var modelData
+                            readonly property bool on: root.loadGroupSize === modelData.g
+                            width: gtext.implicitWidth + 14; height: 20; radius: 10
+                            color: on ? "#2e7d5b" : "#444444"; border.color: on ? "#ffffff" : "#6a6a6a"
+                            Text { id: gtext; anchors.centerIn: parent; text: gchip.modelData.t; color: "white"; font.pixelSize: 11 }
+                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.loadGroup = gchip.modelData.g }
+                        }
+                    }
+                }
+                Flow {
+                  width: loadCol.width
+                  spacing: 6
+                  Repeater {
+                    model: root.loadBoxes
+                    delegate: Rectangle {
+                        id: box
+                        required property var modelData
+                        required property int index
+                        width: loadCol.width
+                        height: boxCol.height + 16
+                        radius: 8
+                        color: "#303a36"
+                        border.width: root.loadStat.grouped && index === root.loadStat.hiBox ? 2 : 1
+                        border.color: root.loadStat.grouped && index === root.loadStat.hiBox ? "#ffb454" : "#5d6f66"
+                        Column {
+                            id: boxCol
+                            x: 10; y: 8; width: parent.width - 20
+                            spacing: 6
+                            Row {
+                                spacing: 8
+                                Text { text: box.modelData.title; color: "#ffffff"; font.pixelSize: 12; font.bold: true }
+                                Text { text: "mean " + root.fmt(box.modelData.mean); color: "#bbbbbb"; font.pixelSize: 12 }
+                            }
+                            Flow {
+                                width: parent.width; spacing: 4
+                                Repeater {
+                                    model: box.modelData.rows
+                                    delegate: Rectangle {
+                                        id: sq
+                                        required property var modelData
+                                        width: 26; height: 26; radius: 4
+                                        color: root.mixGreen(root.loadStat.max > 0 ? sq.modelData.busy / root.loadStat.max : 0)
+                                        border.width: sq.modelData.busy === root.loadStat.max ? 2 : 0
+                                        border.color: "#ffb454"
+                                        Text { anchors.centerIn: parent; text: sq.modelData.worker; font.pixelSize: 10; color: sq.modelData.busy / Math.max(root.loadStat.max, 1) > 0.55 ? "#0d2b1a" : "#dddddd" }
+                                        MouseArea { id: sqHit; anchors.fill: parent; hoverEnabled: true }
+                                        ToolTip.visible: sqHit.containsMouse
+                                        ToolTip.text: "thread " + sq.modelData.worker + ": " + root.fmt(sq.modelData.busy) + " of work (" + Math.round(100 * sq.modelData.busy / Math.max(root.loadStat.max, 1)) + " % of the busiest thread)"
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                width: parent.width; height: 6; radius: 3; color: "#202826"
+                                Rectangle { width: parent.width * (root.loadStat.max > 0 ? box.modelData.mean / root.loadStat.max : 0); height: parent.height; radius: 3; color: "#2ecc71" }
+                            }
+                        }
+                    }
+                }
+                }
+                Row {
+                    visible: root.loadStat.ok
+                    spacing: 6
+                    Text { text: "little work"; color: "#aaaaaa"; font.pixelSize: 11; anchors.verticalCenter: parent.verticalCenter }
+                    Rectangle { width: 120; height: 10; radius: 5; anchors.verticalCenter: parent.verticalCenter
+                        gradient: Gradient { orientation: Gradient.Horizontal; GradientStop { position: 0; color: root.mixGreen(0) } GradientStop { position: 1; color: root.mixGreen(1) } } }
+                    Text { text: "most work (orange frame: the busiest)"; color: "#aaaaaa"; font.pixelSize: 11; anchors.verticalCenter: parent.verticalCenter }
+                }
+                Text {
+                    visible: root.loadStat.ok && root.loadStat.grouped
+                    width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#aaaaaa"
+                    text: "Neighbouring threads are put together in groups (see above). Threads of one NUMA domain are usually numbered one after the other, so choose the number of threads per domain."
+                }
+            }
+        }
+
+        // where the tasks find their data: one house per NUMA domain, filled green as far as its threads find their tiles at home
+        Flickable {
+            id: memPage
+            visible: root.panelMode === "memory"
+            x: 6; y: parent.contentTop; width: parent.width - 12; height: parent.height - y - 6
+            contentHeight: memCol.height + 16
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar {}
+            Column {
+                id: memCol
+                x: 6; width: memPage.width - 20
+                spacing: 12
+                readonly property int nd: root.memOk ? root.memData.domains : 0
+                readonly property real chance: nd > 0 ? 1 / nd : 0
+                Text {
+                    width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 15; font.bold: true
+                    readonly property bool good: root.memShare >= 0.5 && root.memShare >= memCol.chance + 0.15    // clearly better than chance
+                    color: !root.memOk ? "#bbbbbb" : good ? "#7ee2a8" : root.memCrowd.text !== "" ? "#ffb454" : root.memShare >= 0.3 ? "#ffd166" : "#ffb454"
+                    text: !root.memOk ? "No tasks with known tiles in this part of the run."
+                        : good ? "Most tasks find their data at home."
+                        : root.memCrowd.text !== "" ? "The data sit in one corner of the machine."
+                        : root.memShare >= 0.3 ? "Many tasks have to fetch their data from next door."
+                        : "Most tasks have to fetch their data from far away."
+                }
+                Text {
+                    visible: root.memOk
+                    width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 12; color: "#dddddd"
+                    text: root.memOk ? Math.round(100 * root.memShare) + " % of the tiles a task works on lie in the memory of its own NUMA domain: a short way, like the fridge in your own kitchen. "
+                        + "The other " + Math.round(100 * (1 - root.memShare)) + " % have to come over the link from another domain, which takes longer."
+                        + (Math.abs(root.memShare - memCol.chance) < 0.05 ? " That is about what pure chance gives (1 in " + memCol.nd + "): nobody looked where the data are." : "") : ""
+                }
+                Text {
+                    visible: root.memOk && root.memCrowd.text !== ""
+                    width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 12; color: "#ffd166"
+                    text: root.memCrowd.text
+                }
+                Flow {
+                    visible: root.memOk && root.loadGroupChoices.length > 1
+                    width: parent.width; spacing: 5
+                    Text { text: "Threads per domain:"; color: "#aaaaaa"; font.pixelSize: 11; height: 20; verticalAlignment: Text.AlignVCenter }
+                    Repeater {
+                        model: root.loadGroupChoices.filter(c => c.g > 0)
+                        delegate: Rectangle {
+                            id: mchip
+                            required property var modelData
+                            readonly property bool on: root.memGroup === modelData.g
+                            width: mtext.implicitWidth + 14; height: 20; radius: 10
+                            color: on ? "#2e7d5b" : "#444444"; border.color: on ? "#ffffff" : "#6a6a6a"
+                            Text { id: mtext; anchors.centerIn: parent; text: mchip.modelData.t; color: "white"; font.pixelSize: 11 }
+                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.loadGroup = mchip.modelData.g }
+                        }
+                    }
+                }
+                // the houses
+                Flow {
+                    visible: root.memOk
+                    width: parent.width; spacing: 10
+                    Repeater {
+                        model: root.memOk ? root.memData.perDomain : []
+                        delegate: Item {
+                            id: house
+                            required property var modelData
+                            readonly property real share: modelData.all > 0 ? modelData.home / modelData.all : 0
+                            width: Math.floor((memCol.width - 3 * 10) / 4); height: width * 1.15
+                            Canvas {
+                                id: roof
+                                width: parent.width; height: parent.height * 0.32
+                                onPaint: {
+                                    const ctx = getContext("2d");
+                                    ctx.reset();
+                                    ctx.fillStyle = "#5d6f66";
+                                    ctx.beginPath();
+                                    ctx.moveTo(2, height - 1); ctx.lineTo(width / 2, 2); ctx.lineTo(width - 2, height - 1);
+                                    ctx.closePath(); ctx.fill();
+                                }
+                                onWidthChanged: requestPaint()
+                                Text { anchors.horizontalCenter: parent.horizontalCenter; y: parent.height * 0.45; text: "domain " + house.modelData.dom; color: "#ffffff"; font.pixelSize: 10; font.bold: true }
+                            }
+                            Rectangle {
+                                id: body
+                                x: parent.width * 0.08; y: roof.height - 1; width: parent.width * 0.84; height: parent.height - roof.height
+                                color: "#3a2a26"; border.color: "#5d6f66"; border.width: 1; radius: 2; clip: true
+                                Rectangle {     // the part of the data that is at home fills the house from the floor
+                                    anchors.bottom: parent.bottom; x: 1; width: parent.width - 2
+                                    height: (parent.height - 2) * house.share
+                                    color: root.memMix(house.share)
+                                    Behavior on height { NumberAnimation { duration: 400; easing.type: Easing.OutCubic } }
+                                }
+                                Column {
+                                    anchors.centerIn: parent
+                                    Text { anchors.horizontalCenter: parent.horizontalCenter; text: Math.round(100 * house.share) + " %"; color: "#ffffff"; font.pixelSize: 16; font.bold: true; style: Text.Outline; styleColor: "#202020" }
+                                    Text { anchors.horizontalCenter: parent.horizontalCenter; text: "at home"; color: "#ffffff"; font.pixelSize: 10; style: Text.Outline; styleColor: "#202020" }
+                                    Text { anchors.horizontalCenter: parent.horizontalCenter; text: "threads " + house.modelData.first + "–" + house.modelData.last; color: "#eeeeee"; font.pixelSize: 9; style: Text.Outline; styleColor: "#202020" }
+                                }
+                                MouseArea { id: houseHit; anchors.fill: parent; hoverEnabled: true }
+                                ToolTip.visible: houseHit.containsMouse
+                                ToolTip.text: "Threads " + house.modelData.first + "–" + house.modelData.last + " found " + Math.round(house.modelData.home) + " of the " + Math.round(house.modelData.all) + " tiles they worked on in their own memory."
+                            }
+                        }
+                    }
+                }
+                // who fetches from whom
+                Text { visible: root.memOk; text: "Who fetches from whom"; color: "#ffffff"; font.pixelSize: 13; font.bold: true }
+                Text {
+                    visible: root.memOk
+                    width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#aaaaaa"
+                    text: "One row per domain that works, one column per domain whose memory holds the data. A bright diagonal means: everybody stays at home."
+                }
+                Item {
+                    id: grid
+                    visible: root.memOk
+                    readonly property int nd: memCol.nd
+                    readonly property real cell: nd > 0 ? Math.min(30, Math.floor((memCol.width - 60) / nd)) : 0
+                    width: memCol.width; height: nd * cell + 34
+                    Text { x: 44; y: 0; text: "data from domain →"; color: "#aaaaaa"; font.pixelSize: 10 }
+                    Repeater {
+                        model: grid.nd
+                        delegate: Text { required property int index; x: 44 + index * grid.cell; y: 14; width: grid.cell; horizontalAlignment: Text.AlignHCenter; text: index; color: "#aaaaaa"; font.pixelSize: 10 }
+                    }
+                    Repeater {
+                        model: grid.nd
+                        delegate: Text { required property int index; x: 0; y: 30 + index * grid.cell; width: 40; height: grid.cell; verticalAlignment: Text.AlignVCenter; horizontalAlignment: Text.AlignRight; text: "works " + index; color: "#aaaaaa"; font.pixelSize: 10 }
+                    }
+                    Repeater {
+                        model: grid.nd * grid.nd
+                        delegate: Rectangle {
+                            id: cellR
+                            required property int index
+                            readonly property int r: Math.floor(index / grid.nd)
+                            readonly property int c: index % grid.nd
+                            readonly property real rowSum: root.memData.perDomain[r].all
+                            readonly property real v: rowSum > 0 ? root.memData.matrix[index] / rowSum : 0
+                            x: 44 + c * grid.cell + 1; y: 30 + r * grid.cell + 1; width: grid.cell - 2; height: grid.cell - 2; radius: 3
+                            color: Qt.rgba(r === c ? 0.18 : 0.91, r === c ? 0.80 : 0.44, r === c ? 0.44 : 0.32, Math.min(1, 0.08 + 1.6 * v))
+                            border.width: r === c ? 1 : 0; border.color: "#7ee2a8"
+                            MouseArea { id: cellHit; anchors.fill: parent; hoverEnabled: true }
+                            ToolTip.visible: cellHit.containsMouse
+                            ToolTip.text: (cellR.r === cellR.c ? "Threads of domain " + cellR.r + " found " : "Threads of domain " + cellR.r + " fetched ") + Math.round(100 * cellR.v) + " % of their tiles " + (cellR.r === cellR.c ? "at home." : "from the memory of domain " + cellR.c + ".")
+                        }
+                    }
+                }
+                // the payoff: how much longer a gemm takes than one with all its tiles at home
+                Text { visible: root.memOk && memCol.gemmRows.length > 1; text: "Data at home, work done faster"; color: "#ffffff"; font.pixelSize: 13; font.bold: true }
+                readonly property var gemmRows: root.memOk ? root.memData.gemm.filter(g => g.n >= 5) : []
+                readonly property real gemmBest: gemmRows.reduce((m, g) => Math.min(m, g.median), 1e300)
+                readonly property real gemmExtraMax: gemmRows.reduce((m, g) => Math.max(m, g.median - gemmBest), 0)
+                Column {
+                    visible: root.memOk && memCol.gemmRows.length > 1
+                    width: parent.width; spacing: 5
+                    Repeater {
+                        model: memCol.gemmRows.slice().reverse()
+                        delegate: Item {
+                            id: gbar
+                            required property var modelData
+                            readonly property real extra: modelData.median - memCol.gemmBest
+                            width: memCol.width; height: 24
+                            Text { id: glabel; width: 100; height: parent.height; verticalAlignment: Text.AlignVCenter; text: gbar.modelData.local + " of 3 at home"; color: "#dddddd"; font.pixelSize: 11 }
+                            Text { id: gtime; x: glabel.width; width: 62; height: parent.height; verticalAlignment: Text.AlignVCenter; text: root.fmt(gbar.modelData.median); color: "#ffffff"; font.pixelSize: 11; font.bold: true }
+                            Rectangle {
+                                x: glabel.width + gtime.width; anchors.verticalCenter: parent.verticalCenter; height: 14; radius: 3
+                                width: Math.max(3, (memCol.width - glabel.width - gtime.width - 150) * (memCol.gemmExtraMax > 0 ? gbar.extra / memCol.gemmExtraMax : 0))
+                                color: root.memMix(gbar.modelData.local / 3)
+                                Text {
+                                    x: parent.width + 6; anchors.verticalCenter: parent.verticalCenter; color: "#dddddd"; font.pixelSize: 11
+                                    text: (gbar.extra <= 0 ? "the fastest" : "+" + Math.round(100 * gbar.extra / memCol.gemmBest) + " % longer") + "  (" + gbar.modelData.n + " tasks)"
+                                }
+                            }
+                        }
+                    }
+                }
+                Text {
+                    visible: root.memOk && memCol.gemmRows.length > 1
+                    width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 11; color: "#aaaaaa"
+                    text: "Median time of one gemm task by how many of its three tiles lie in its own memory, and how much longer it takes than a gemm with everything at home. The less it has to fetch, the faster it is done."
+                }
+                Text {
+                    visible: root.memOk
+                    width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 10; color: "#888888"
+                    text: "Where a tile lies is taken from the thread that wrote it first (tilemap.txt next to the trace): Linux puts a page into the memory of the domain that touches it first."
                 }
             }
         }

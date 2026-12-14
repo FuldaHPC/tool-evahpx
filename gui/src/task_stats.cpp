@@ -196,3 +196,178 @@ QVariantMap TaskFile::taskInfo(const QString &taskText) const
     out["childCount"] = relatives(taskText).value(QStringLiteral("childCount"));
     return out;
 }
+
+// ---- load per worker thread --------------------------------------------------------------------------------------------------
+
+QVariantMap TaskFile::workerLoad(double a, double b) const
+{
+    QVariantMap out;
+    if (!m_loaded || b <= a)
+        return out;
+    auto driver = [&](int name) { return name >= 0 && m_names.value(name).startsWith(QLatin1String("hpx_main")); };
+    QVariantList rows;
+    for (int r = 0; r < m_rows.size(); ++r) {
+        double sum = 0;
+        for (const Slice &s : m_rows[r]) {
+            if (s.t1 <= a || s.t0 >= b || skipped(s) || driver(s.name))
+                continue;
+            const double len = s.t1 - s.t0;
+            if (len <= 0)
+                continue;
+            const double ov = std::min(s.t1, b) - std::max(s.t0, a);
+            sum += std::min<double>(s.excl, len) * ov / len;
+        }
+        const int loc = r < m_rowLoc.size() ? m_rowLoc[r] : 0;
+        QVariantMap m;
+        m["row"] = r;
+        m["loc"] = loc;
+        m["worker"] = r < m_rowWorker.size() ? m_rowWorker[r] : r;
+        m["busy"] = sum;
+        rows.append(m);
+    }
+    out["rows"] = rows;
+    out["window"] = b - a;
+    return out;
+}
+
+QVariantList TaskFile::namePrefixes() const
+{
+    QVariantList out;
+    if (!m_loaded)
+        return out;
+    auto driver = [&](int name) { return name >= 0 && m_names.value(name).startsWith(QLatin1String("hpx_main")); };
+    struct P { double t0 = 1e300, t1 = 0, work = 0; };
+    QMap<QString, P> by;
+    double total = 0;
+    for (const auto &row : m_rows)
+        for (const Slice &s : row) {
+            if (skipped(s) || driver(s.name) || s.name < 0)
+                continue;
+            const QString &n = m_names.value(s.name);
+            total += s.excl;
+            const int k = n.indexOf(QLatin1Char('_'));
+            if (k < 1 || k > 8 || n.startsWith(QLatin1Char('<')) || n.contains(QLatin1Char(' ')) || n.contains(QLatin1Char('/')))
+                continue;
+            P &p = by[n.left(k)];
+            p.t0 = std::min(p.t0, s.t0);
+            p.t1 = std::max(p.t1, s.t1);
+            p.work += s.excl;
+        }
+    QVector<QPair<double, QString>> keep;
+    for (auto it = by.constBegin(); it != by.constEnd(); ++it)
+        if (total > 0 && it->work >= 0.03 * total)
+            keep.append({it->t0, it.key()});
+    if (keep.size() < 2 || keep.size() > 12)
+        return out;
+    std::sort(keep.begin(), keep.end());
+    for (const auto &k : std::as_const(keep)) {
+        const P &p = by[k.second];
+        out.append(QVariantMap{{"prefix", k.second}, {"from", p.t0}, {"to", p.t1}, {"work", p.work}});
+    }
+    return out;
+}
+
+QVariantMap TaskFile::memoryHome(double a, double b, int group) const
+{
+    QVariantMap out;
+    if (!m_loaded || m_tileHome.isEmpty() || group <= 0 || b <= a)
+        return out;
+    // the kernel and the tile of a task from its name: <prefix>_<kernel>_<row>_<col>_<step>
+    enum { Potrf, Trsm, Syrk, Gemm };
+    struct Parsed { int kind = -1, m = 0, n = 0, k = 0; };
+    QVector<Parsed> parsed(m_names.size());
+    bool any = false;
+    for (int i = 0; i < m_names.size(); ++i) {
+        const QStringList p = m_names[i].split(QLatin1Char('_'));
+        if (p.size() < 5)
+            continue;
+        const QString &kind = p[p.size() - 4];
+        Parsed x;
+        x.kind = kind == QLatin1String("potrf") ? Potrf : kind == QLatin1String("trsm") ? Trsm : kind == QLatin1String("syrk") ? Syrk : kind == QLatin1String("gemm") ? Gemm : -1;
+        bool o1, o2, o3;
+        x.m = p[p.size() - 3].toInt(&o1);
+        x.n = p[p.size() - 2].toInt(&o2);
+        x.k = p[p.size() - 1].toInt(&o3);
+        if (x.kind >= 0 && o1 && o2 && o3) {
+            parsed[i] = x;
+            any = true;
+        }
+    }
+    if (!any)
+        return out;
+    int nDom = 0;
+    for (int w : m_tileHome)
+        nDom = std::max(nDom, w / group + 1);
+    for (int w : m_rowWorker)
+        nDom = std::max(nDom, w / group + 1);
+    QVector<double> matrix(nDom * nDom, 0.0), home(nDom, 0.0), all(nDom, 0.0);
+    QVector<QVector<double>> gemmTimes(4);
+    long local = 0, total = 0, tasksSeen = 0;
+    for (int r = 0; r < m_rows.size(); ++r) {
+        const int dom = (r < m_rowWorker.size() ? m_rowWorker[r] : r) / group;
+        for (const Slice &s : m_rows[r]) {
+            if (s.t0 < a || s.t0 >= b || skipped(s) || s.name < 0 || s.name >= parsed.size() || parsed[s.name].kind < 0)
+                continue;
+            const Parsed &x = parsed[s.name];
+            QVector<QPair<int, int>> tiles;
+            switch (x.kind) {
+            case Potrf: tiles = {{x.k, x.k}}; break;
+            case Trsm: tiles = {{x.k, x.k}, {x.m, x.k}}; break;
+            case Syrk: tiles = {{x.m, x.k}, {x.m, x.m}}; break;
+            default: tiles = {{x.m, x.k}, {x.n, x.k}, {x.m, x.n}}; break;
+            }
+            int here = 0;
+            for (const auto &t : tiles) {
+                const int w = m_tileHome.value(quint32(t.first) << 16 | quint32(t.second), -1);
+                if (w < 0)
+                    continue;
+                const int hd = w / group;
+                matrix[dom * nDom + hd] += 1;
+                all[dom] += 1;
+                ++total;
+                if (hd == dom) {
+                    home[dom] += 1;
+                    ++local;
+                    ++here;
+                }
+            }
+            ++tasksSeen;
+            if (x.kind == Gemm && here <= 3)
+                gemmTimes[here].append(s.t1 - s.t0);
+        }
+    }
+    if (total == 0)
+        return out;
+    QVariantList mat, doms, gemm;
+    for (double v : matrix)
+        mat.append(v);
+    for (int d = 0; d < nDom; ++d) {
+        QVariantMap m;
+        m["dom"] = d;
+        m["home"] = home[d];
+        m["all"] = all[d];
+        m["first"] = d * group;
+        m["last"] = d * group + group - 1;
+        doms.append(m);
+    }
+    for (int i = 0; i < 4; ++i) {
+        QVector<double> &v = gemmTimes[i];
+        QVariantMap m;
+        m["local"] = i;
+        m["n"] = int(v.size());
+        if (!v.isEmpty()) {
+            std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+            m["median"] = v[v.size() / 2];
+        }
+        gemm.append(m);
+    }
+    out["ok"] = true;
+    out["local"] = double(local);
+    out["total"] = double(total);
+    out["tasks"] = double(tasksSeen);
+    out["domains"] = nDom;
+    out["matrix"] = mat;
+    out["perDomain"] = doms;
+    out["gemm"] = gemm;
+    return out;
+}

@@ -73,10 +73,14 @@ int render(QQuickWindow *window, QObject *root, const QString &dir, const QStrin
                 wait(400);
             }
         }
-        if (!qEnvironmentVariable("EVAHPX_SCOPE").isEmpty()) {         // test: what the findings are about, "view" (the shown part) or "phase:<n>"
+        if (!qEnvironmentVariable("EVAHPX_GROUP").isEmpty()) {         // test: threads per group on the load and memory pages
+            QMetaObject::invokeMethod(root, "setLoadGroup", Q_ARG(QVariant, qEnvironmentVariable("EVAHPX_GROUP").toInt()));
+            wait(300);
+        }
+        if (!qEnvironmentVariable("EVAHPX_SCOPE").isEmpty()) {         // test: what the findings are about, "view" (the shown part), "phase:<n>" or "mode:<n>" (a stretch of tasks that share a name prefix)
             const QString sc = qEnvironmentVariable("EVAHPX_SCOPE");
-            QMetaObject::invokeMethod(root, "setFindingsScope", Q_ARG(QVariant, sc.startsWith(QLatin1String("phase")) ? QStringLiteral("phase") : sc),
-                                      Q_ARG(QVariant, sc.startsWith(QLatin1String("phase:")) ? sc.mid(6).toInt() : -1),
+            QMetaObject::invokeMethod(root, "setFindingsScope", Q_ARG(QVariant, sc.startsWith(QLatin1String("phase")) ? QStringLiteral("phase") : sc.startsWith(QLatin1String("mode")) ? QStringLiteral("mode") : sc),
+                                      Q_ARG(QVariant, sc.startsWith(QLatin1String("phase:")) ? sc.mid(6).toInt() : sc.startsWith(QLatin1String("mode:")) ? sc.mid(5).toInt() : -1),
                                       Q_ARG(QVariant, qEnvironmentVariable("EVAHPX_OPEN", QStringLiteral("-1")).toInt()));   // EVAHPX_OPEN: the finding whose details are open
             wait(600);
         }
@@ -174,6 +178,10 @@ int main(int argc, char *argv[])
     }
     if (rendering) {
         auto *window = qobject_cast<QQuickWindow *>(root);
+        if (!qEnvironmentVariable("EVAHPX_SIZE").isEmpty()) {       // test: window size "width,height" of the PNG files
+            const QStringList wh = qEnvironmentVariable("EVAHPX_SIZE").split(QLatin1Char(','));
+            if (wh.size() == 2 && window) window->resize(wh[0].toInt(), wh[1].toInt());
+        }
         if (!qEnvironmentVariable("EVAHPX_REOPEN").isEmpty()) {     // test: open a second file while a late group is selected
             QMetaObject::invokeMethod(root, "select", Q_ARG(QVariant, 30));
             const QString other = qEnvironmentVariable("EVAHPX_REOPEN");

@@ -26,6 +26,8 @@ class TaskFile : public QObject
     Q_PROPERTY(QString error READ error NOTIFY changed)
     Q_PROPERTY(QStringList rowLabels READ rowLabels NOTIFY changed)   // "L0 w3": one row per locality and worker thread
     Q_PROPERTY(QStringList names READ names NOTIFY changed)           // what the tasks are called, spans() and sliceAt() give numbers
+    Q_PROPERTY(QVector<int> nameFamily READ nameFamily NOTIFY changed) // per name: the first name that differs from it only in trailing _<number> parts (one colour per family)
+    Q_PROPERTY(bool hasTileMap READ hasTileMap NOTIFY changed)          // a tilemap.txt was found next to the task file
     Q_PROPERTY(double tmin READ tmin NOTIFY changed)                  // start of the first slice
     Q_PROPERTY(double tmax READ tmax NOTIFY changed)                  // end of the last slice
     Q_PROPERTY(int taskCount READ taskCount NOTIFY changed)
@@ -83,6 +85,15 @@ public:
     // How busy the worker threads of one locality are: `bins` values from 0 (all idle) to 1 (all busy), for equal parts of the
     // window [a, b] (absolute microseconds). Empty if the locality has no task data.
     Q_INVOKABLE QVector<double> utilization(int loc, double a, double b, int bins) const;
+    // How much work every worker thread did in the window [a, b] (absolute microseconds): {rows: [{row, loc, worker, busy}] (busy:
+    // microseconds in which a task of the program ran on the thread, not the tasks of HPX itself and not hpx_main), window}.
+    Q_INVOKABLE QVariantMap workerLoad(double a, double b) const;
+    // Stretches of the run whose tasks share a name prefix up to the first '_' (a program that names its tasks "mode_kernel"):
+    // [{prefix, from, to, work}] in time order, empty unless there are 2 to 12 such prefixes that each hold some of the work.
+    Q_INVOKABLE QVariantList namePrefixes() const;
+    // Where the data of the tasks lie: needs a tilemap.txt next to the task file (the worker that first wrote each tile)
+    // and task names that end in _<kernel>_<row>_<col>_<step>. group = threads per NUMA domain.
+    Q_INVOKABLE QVariantMap memoryHome(double a, double b, int group) const;
     Q_INVOKABLE bool hasLocality(int loc) const;
     // The worker threads of a parcel (its id as in the run file): [row of the sender's thread, row of the thread that ran its action],
     // -1 where it is not known (see spans() for the rows; the task data must have been recorded with parcels)
@@ -122,6 +133,8 @@ public:
     QString error() const { return m_error; }
     QStringList rowLabels() const { return m_rowLabels; }
     QStringList names() const { return m_names; }
+    bool hasTileMap() const { return !m_tileHome.isEmpty(); }
+    QVector<int> nameFamily() const { return m_nameFamily; }
     double tmin() const { return m_tmin; }
     double tmax() const { return m_tmax; }
     int taskCount() const { return m_taskCount; }
@@ -194,6 +207,8 @@ private:
     QHash<quint32, int> m_rowIndex;       // (locality << 16 | worker) -> row
     QVector<int> m_rowWorker;
     QVector<int> m_rowLoc;                // the locality of every row
+    QVector<int> m_nameFamily;
+    QHash<quint32, int> m_tileHome;       // (tile row << 16 | tile col) -> worker thread that first wrote the tile
     QVector<Dep> m_deps;
     QVector<int> m_nameCount;
     QVector<double> m_nameTotal;
