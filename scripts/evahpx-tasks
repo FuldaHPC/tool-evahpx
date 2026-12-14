@@ -4,7 +4,7 @@
 Makes the task file of EvaHPX (CSV, see docs/task_file_format.md) out of the task logs of HPX (HPX_TASK_LOG, see
 docs/task_log_format.md): one row for every time a task ran on a worker thread, and the links between the tasks.
   RUN_DIR      the run directory of evahpx-run: all <prefix>.tasks.loc<rank>.bin in it. If it holds clock_offsets.csv and the
-               MPI logs (eduhpx.mpi.<rank>.bin) the times of the other nodes are corrected, as evahpx-merge does for run.csv
+               MPI logs (evahpx.mpi.<rank>.bin) the times of the other nodes are corrected, as evahpx-merge does for run.csv
   FILE...      task logs; --clock-offsets FILE and --nodes 0=nodeA,1=nodeB can give the corrections by hand
 Standard library only."""
 import argparse
@@ -20,13 +20,15 @@ import evahpx_tasklog as tl  # noqa: E402
 
 def node_of_rank(run_dir, rank):
     """Name of the node of a locality, from the header of its MPI log (bytes 24 to 56)."""
-    path = os.path.join(run_dir, "eduhpx.mpi.%d.bin" % rank)
-    try:
-        with open(path, "rb") as f:
-            head = f.read(64)
-        return head[24:56].split(b"\0")[0].decode() if head[:8] == b"EDUHPXM1" else None
-    except OSError:
-        return None
+    for name in ("evahpx.mpi.%d.bin", "eduhpx.mpi.%d.bin", "edumpi.%d.bin"):     # eduhpx: first release, edumpi: EduMPI_measurement
+        try:
+            with open(os.path.join(run_dir, name % rank), "rb") as f:
+                head = f.read(64)
+        except OSError:
+            continue
+        if head[:8] in (b"EVAHPXM1", b"EDUHPXM1", b"EDUMPIT1"):
+            return head[24:56].split(b"\0")[0].decode()
+    return None
 
 
 def read_offsets(path):

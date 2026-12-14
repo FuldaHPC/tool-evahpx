@@ -5,7 +5,7 @@ This guide takes you from nothing to a trace of your own HPX program: you instal
 ```
 your HPX program ──► HPX with the parcel log ──► measuring MPI (Open MPI + EduMPI hooks) ──► network
         │                      │                              │
-        └── parcels.loc<N>.csv ┘                              └── eduhpx.mpi.<N>.bin
+        └── parcels.loc<N>.csv ┘                              └── evahpx.mpi.<N>.bin
                           evahpx-merge  ──►  run.csv  ──►  EvaHPX viewer
 ```
 
@@ -21,11 +21,11 @@ What you get: every HPX *parcel* (the message HPX makes of a remote call) and th
 | Compiler and tools | A C compiler and a C++17 compiler, `make`, `cmake` 3.18 or newer, `python3`, `curl` or `wget`, `tar`, `patch` or `git`. UCX development files only if you want the UCX transport of Open MPI. |
 | Internet | On the machine that builds HPX: HPX downloads Boost 1.86, asio and Tracy sources while it configures. |
 | Time and disk | The measuring MPI: about 20 to 35 minutes with 16 cores. HPX: about 30 minutes with 32 cores. Build on a **local disk** (`/tmp`): on a cluster the home directory is often a slow network file system and the build takes many times longer. |
-| The EvaHPX repository | `git clone https://github.com/FuldaHPC/tool-eduhpx.git` (the scripts and the patch are in it). Below it is called `$EVAHPX`. |
+| The EvaHPX repository | `git clone https://github.com/FuldaHPC/tool-evahpx.git` (the scripts and the patch are in it). Below it is called `$EVAHPX`. |
 
 ```
-git clone https://github.com/FuldaHPC/tool-eduhpx.git
-export EVAHPX=$PWD/tool-eduhpx
+git clone https://github.com/FuldaHPC/tool-evahpx.git
+export EVAHPX=$PWD/tool-evahpx
 ```
 
 ## 1. Install the measuring MPI
@@ -155,7 +155,7 @@ In `--out`:
 | file | what |
 |---|---|
 | `parcels.loc<N>.csv` | the parcel log of locality N (HPX) |
-| `eduhpx.mpi.<N>.bin` | the MPI log of rank N (measuring MPI), format in [mpi_log_format.md](mpi_log_format.md) |
+| `evahpx.mpi.<N>.bin` | the MPI log of rank N (measuring MPI), format in [mpi_log_format.md](mpi_log_format.md) |
 | `clock_offsets.csv` | the clock differences between the nodes (several nodes only) |
 | `run.csv` | the merged result: **this is the file you open** ([format](run_file_format.md)) |
 
@@ -169,7 +169,7 @@ If you start your program some other way, set what `evahpx-run` sets and merge b
 export PATH=$HOME/evahpx_mpi/bin:$PATH
 export LD_LIBRARY_PATH=$HOME/evahpx_mpi/lib:$HOME/evahpx_hpx/lib64:$LD_LIBRARY_PATH
 export HPX_PARCEL_LOG=$OUT/parcels          # process N writes $OUT/parcels.loc<N>.csv
-export EDUHPX_MPI_LOG_DIR=$OUT              # rank N writes $OUT/eduhpx.mpi.<N>.bin
+export EVAHPX_MPI_LOG_DIR=$OUT              # rank N writes $OUT/evahpx.mpi.<N>.bin (the first release of the measuring MPI: EDUHPX_MPI_LOG_DIR and eduhpx.mpi.<N>.bin)
 # ... start your program, with the variables forwarded to all nodes ...
 python3 $EVAHPX/scripts/evahpx-merge $OUT -o $OUT/run.csv --run my_run
 ```
@@ -192,7 +192,7 @@ Measuring is not free: the measuring MPI and the parcel log slow the program dow
 
 | what you see | what to check |
 |---|---|
-| `evahpx-merge`: *no eduhpx.mpi.\<rank\>.bin files* | The program did not run with the measuring MPI. `ldd ./my_app \| grep libmpi` must point into `$HOME/evahpx_mpi/lib`; rebuild the program against this HPX, and check that `LD_LIBRARY_PATH` reaches all nodes (`evahpx-run` forwards it with `-x`). |
+| `evahpx-merge`: *no evahpx.mpi.\<rank\>.bin files* | The program did not run with the measuring MPI. `ldd ./my_app \| grep libmpi` must point into `$HOME/evahpx_mpi/lib`; rebuild the program against this HPX, and check that `LD_LIBRARY_PATH` reaches all nodes (`evahpx-run` forwards it with `-x`). |
 | No `parcels.loc<N>.csv` | The program does not use the patched HPX (rebuilt against `--prefix` of `install-hpx.sh`?), or `HPX_PARCEL_LOG` did not reach the processes. |
 | Many parcels *without MPI message* (dashed in the trees) | A few are normal (the viewer counts the parcels it could not match). Many mean the parcels did not go over MPI: check `--hpx:ini=hpx.parcel.mpi.enable=1` and `hpx.parcel.tcp.enable=0`. |
 | `mpirun: command not found` in `evahpx-run` | Give `--mpi PREFIX` (the measuring MPI) or load your MPI first. |

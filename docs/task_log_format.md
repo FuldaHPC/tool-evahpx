@@ -19,7 +19,7 @@ Little-endian. A header of 64 bytes, then records of 32 bytes, then the table of
 
 | offset | size | header field |
 |---|---|---|
-| 0 | 8 | `EDUHPXK1` |
+| 0 | 8 | `EVAHPXK1` |
 | 8 | 4 | version (1) |
 | 12 | 4 | record size (32) |
 | 16 | 4 | locality (rank) |
@@ -57,4 +57,4 @@ With `HPX_TASK_LOG_BACKGROUND=1` the background work of idle workers (the task `
 
 `worker` is the worker thread (for *stolen*: the thief). A task that suspends and resumes has one *slice* for every time it ran. A task can run another one inside (then the slices are nested). The **number of a task** is unique for the whole run: the index of the OS thread that created it in the upper bits, a counter of that thread below (HPX reuses its task objects, so their addresses are not unique). The id of a future is the address of its shared state: a *continuation* belongs to the latest earlier *fulfilled* with the same id, and shows which task handed a value to which.
 
-Table of names: `EDUHPXN1`, `u32 count`, then for every name `u32 id, u16 length, bytes`. The name is the description of the task: for an action, for a function given a name with `hpx::annotated_function`, and for the tasks HPX starts itself (`hpx_main`, `pre_main`, ...) that name. For a plain function or a member function the address of the function, written as the name of the function if its file exports it, else `<file>+0x<offset in the file>`, which `addr2line -e <file> 0x<offset>` or `nm -C <file>` turns into a function (the file has to have its symbols). **A lambda or another function object has no name for HPX** (it only knows where the object is, not what it is): such a task is called `<unnamed task>`. Give it a name with `hpx::annotated_function(f, "name")` to see it. HPX keeps the description of the tasks only if it was built with `HPX_WITH_TASK_TRACE_NAMES=ON` (`install-hpx.sh --with-task-trace` does that).
+Table of names: `EVAHPXN1`, `u32 count`, then for every name `u32 id, u16 length, bytes`. The name is the description of the task: for an action, for a function given a name with `hpx::annotated_function`, and for the tasks HPX starts itself (`hpx_main`, `pre_main`, ...) that name. For a plain function or a member function the address of the function, written as the name of the function if its file exports it, else `<file>+0x<offset in the file>`, which `addr2line -e <file> 0x<offset>` or `nm -C <file>` turns into a function (the file has to have its symbols). **A lambda or another function object has no name for HPX** (it only knows where the object is, not what it is): such a task is called `<unnamed task>`. Give it a name with `hpx::annotated_function(f, "name")` to see it. HPX keeps the description of the tasks only if it was built with `HPX_WITH_TASK_TRACE_NAMES=ON` (`install-hpx.sh --with-task-trace` does that).

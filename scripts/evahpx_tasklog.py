@@ -31,18 +31,19 @@ class TaskLog:
         return (self.wall0 + (ticks - self.ticks0) * self.ns_per_tick) / 1000.0
 
     def name(self, nid):
-        return self.names.get(nid, "?")
+        # control characters (a name from the symbol lookup can be a bare newline) would split a CSV row for the reader
+        return "".join(" " if ord(c) < 32 or ord(c) == 127 else c for c in self.names.get(nid, "?"))
 
 
 def read(path):
     data = open(path, "rb").read()
-    if len(data) < 64 or data[:8] != b"EDUHPXK1":
+    if len(data) < 64 or data[:8] not in (b"EVAHPXK1", b"EDUHPXK1"):
         raise ValueError("%s: not an EvaHPX task log" % path)
     _magic, version, rec_size, rank, pid, names_at, t0, w0, t1, w1 = _HEADER.unpack_from(data, 0)
     if version != 1 or rec_size != _REC.size:
         raise ValueError("%s: unsupported task log version %d (record size %d)" % (path, version, rec_size))
     names = {}
-    complete = names_at != 0 and data[names_at:names_at + 8] == b"EDUHPXN1"
+    complete = names_at != 0 and data[names_at:names_at + 8] in (b"EVAHPXN1", b"EDUHPXN1")
     end = names_at if complete else len(data) - (len(data) - 64) % _REC.size    # a log without its names was not closed
     if complete:
         (count,) = struct.unpack_from("<I", data, names_at + 8)
