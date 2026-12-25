@@ -1280,7 +1280,8 @@ Item {
                 const s = card.hovering ? root.hoverSlice : null;
                 if (s) {
                     const wait = s.created >= 0 ? "\nwaited " + root.fmt(Math.max(0, s.t0 - s.created)) + " after it was created" : "";
-                    return s.name + "\nruns " + root.fmt(s.t1 - s.t0) + ", ends: " + s.end + "\nat +" + root.fmt(s.t0 - root.file.tmin)
+                    return s.name + "\nruns " + root.fmt(s.t1 - s.t0) + ", ends: " + s.end
+                        + (s.pieces > 1 ? "\nyielded " + (s.pieces - 1) + (s.pieces === 2 ? " time" : " times") + " and went on right away" : "") + "\nat +" + root.fmt(s.t0 - root.file.tmin)
                         + wait + (s.parent ? "\nmade by " + (root.file.nameOfTask(s.parent) || "?") : "")
                         + (s.parent ? "\n(click: its parent and children)" : "");
                 }

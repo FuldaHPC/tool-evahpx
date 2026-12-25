@@ -168,10 +168,11 @@ QVariantList TaskFile::findingsIn(double a0, double b0) const
                 covered = std::max(covered, s.t1);
                 if (t1 <= t0)
                     continue;
+                const double share = s.share();
                 int k = std::clamp(int((t0 - a0) / width), 0, bins - 1);
                 for (double t = t0; t < t1 && k < bins; ++k) {
                     const double e = std::min(t1, a0 + (k + 1) * width);
-                    busy[k] += e - t;
+                    busy[k] += share * (e - t);
                     t = e;
                 }
             }
@@ -505,7 +506,7 @@ QVariantList TaskFile::phases() const
                 continue;
             QVector<double> &to = isAnon(s.name) ? anon : named;
             for (int k = std::clamp(int((s.t0 - m_tmin) / width), 0, bins - 1); k < bins && m_tmin + k * width < s.t1; ++k)
-                to[k] += std::max(0.0, std::min(s.t1, m_tmin + (k + 1) * width) - std::max(s.t0, m_tmin + k * width));
+                to[k] += s.share() * std::max(0.0, std::min(s.t1, m_tmin + (k + 1) * width) - std::max(s.t0, m_tmin + k * width));
         }
     }
     if (workers == 0)
@@ -574,7 +575,7 @@ QVariantList TaskFile::phases() const
         for (const QVector<Slice> &v : m_rows)
             for (const Slice &s : v)
                 if (s.t0 >= edge[k] && s.t0 < edge[k + 1] && s.name >= 0 && s.name < m_nameInternal.size() && !m_nameInternal[s.name] && !m_nameBg.value(s.name) && !isDriver(s.name))
-                    byName[s.name] += s.t1 - s.t0;
+                    byName[s.name] += s.ran();
         QString top;
         double most = 0;
         for (auto n = byName.constBegin(); n != byName.constEnd(); ++n)

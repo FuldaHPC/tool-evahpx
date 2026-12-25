@@ -1134,7 +1134,8 @@ ApplicationWindow {
                 elide: Text.ElideRight
                 text: run.error !== "" ? run.error
                     : tasks.error !== "" ? tasks.error
-                    : !run.loaded && tasks.loaded ? "Tasks " + tasks.name + " - " + tasks.taskCount + " tasks in " + tasks.sliceCount + " slices on "
+                    : !run.loaded && tasks.loaded ? "Tasks " + tasks.name + " - " + tasks.taskCount + " tasks in " + tasks.sliceCount + " slices"
+                                     + (tasks.pieceCount > tasks.sliceCount ? " (joined from " + tasks.pieceCount + ")" : "") + " on "
                                      + tasks.workerCount + " worker threads"
                     : run.loaded ? "Run " + run.name + " - " + hpxWindow.groups.length + " groups, " + run.messages.length + " parcels"
                                    + (tasks.loaded ? ", " + tasks.taskCount + " tasks on " + tasks.workerCount + " worker threads" : "")

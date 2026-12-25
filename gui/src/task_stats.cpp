@@ -26,6 +26,7 @@ struct Piece
     double t0, t1;
     qint32 row;
     quint8 end;
+    double ran;
 };
 
 } // namespace
@@ -49,8 +50,8 @@ void TaskFile::collectNames(double a, double b, QHash<qint32, NameData> &out) co
             if (s.t1 <= a || s.t0 >= b || skipped(s))
                 continue;
             NameData &d = out[s.name];
-            d.run.append(s.t1 - s.t0);
-            d.total += s.t1 - s.t0;
+            d.run.append(s.ran());
+            d.total += s.ran();
             auto f = first.find(s.task);
             if (f == first.end()) {
                 first.insert(s.task, {s.t0, s.created, s.name});
@@ -58,7 +59,7 @@ void TaskFile::collectNames(double a, double b, QHash<qint32, NameData> &out) co
             } else if (s.t0 < f->t0) {
                 *f = {s.t0, s.created, s.name};
             }
-            pieces[s.task].append({s.t0, s.t1, qint32(r), s.end});
+            pieces[s.task].append({s.t0, s.t1, qint32(r), s.end, s.ran()});
         }
     for (auto f = first.constBegin(); f != first.constEnd(); ++f)
         if (f->created >= 0)
@@ -143,7 +144,7 @@ QVariantMap TaskFile::taskInfo(const QString &taskText) const
     for (int r = 0; r < m_rows.size(); ++r)
         for (const Slice &s : m_rows[r])
             if (s.task == task) {
-                ps.append({s.t0, s.t1, qint32(r), s.end});
+                ps.append({s.t0, s.t1, qint32(r), s.end, s.ran()});
                 if (name < 0 || s.t0 < ps.first().t0) {
                     name = s.name;
                     created = s.created;
@@ -155,7 +156,7 @@ QVariantMap TaskFile::taskInfo(const QString &taskText) const
     std::sort(ps.begin(), ps.end(), [](const Piece &x, const Piece &y) { return x.t0 < y.t0; });
     double run = 0;
     for (const Piece &p : std::as_const(ps))
-        run += p.t1 - p.t0;
+        run += p.ran;
     QVariantList pauses;
     double pauseTotal = 0;
     int moved = 0;

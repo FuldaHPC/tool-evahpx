@@ -11,6 +11,8 @@
 #include <QVector>
 #include <QtQml/qqmlregistration.h>
 
+#include <algorithm>
+
 // One task file of EvaHPX (CSV, format 1, see docs/task_file_format.md): what the worker threads of HPX did. One row for every
 // time a task ran on a worker thread (a "slice"), made by evahpx-tasks from the task logs of HPX. Times are microseconds
 // since the epoch (as in the run file).
@@ -33,6 +35,7 @@ class TaskFile : public QObject
     Q_PROPERTY(double tmax READ tmax NOTIFY changed)                  // end of the last slice
     Q_PROPERTY(int taskCount READ taskCount NOTIFY changed)
     Q_PROPERTY(int sliceCount READ sliceCount NOTIFY changed)
+    Q_PROPERTY(double pieceCount READ pieceCount NOTIFY changed)      // slices before those of a task that yields and goes on right away were joined
     Q_PROPERTY(int localities READ localities NOTIFY changed)
     Q_PROPERTY(bool hideInternal READ hideInternal WRITE setHideInternal NOTIFY filterChanged)   // leave out the tasks of HPX itself (timers, AGAS, start and stop)
     Q_PROPERTY(bool showBackground READ showBackground WRITE setShowBackground NOTIFY filterChanged)   // the polling of idle workers (background_work)
@@ -107,7 +110,7 @@ public:
     // Slices that are shorter than usPerPx and closer than that are merged.
     Q_INVOKABLE QVector<double> spans(int row, double a, double b, double usPerPx) const;
     // The slice of a row at time t (within tolerance microseconds), as a map; empty if there is none.
-    // name, task, t0, t1, end, parent, created, row, loc, worker, index
+    // name, task, t0, t1, end, parent, created, row, loc, worker, index, pieces, gap
     Q_INVOKABLE QVariantMap sliceAt(int row, double t, double tolerance) const;
     // All slices of a task: [{row, t0, t1, end}], and its relatives: the parent task and the tasks it created.
     Q_INVOKABLE QVariantList slicesOf(const QString &task) const;
@@ -140,6 +143,7 @@ public:
     double tmax() const { return m_tmax; }
     int taskCount() const { return m_taskCount; }
     int sliceCount() const { return m_sliceCount; }
+    double pieceCount() const { return m_pieceCount; }
     int localities() const { return m_localities; }
 
 signals:
@@ -155,7 +159,15 @@ private:
         qint32 name;
         quint8 end;           // 0 finished, 1 yielded, 2 suspended
         float excl = 0;       // microseconds in which this slice ran itself (not the tasks that ran inside it)
+        float gap = 0;        // a joined slice (see kJoinUs): the sum of the gaps between its pieces
+        quint32 pieces = 1;   // ... and how many pieces it is made of
+        double ran() const { return t1 - t0 - gap; }
+        double share() const { return pieces > 1 && t1 > t0 ? std::max(0.0, ran() / (t1 - t0)) : 1.0; }   // of the time from t0 to t1
     };
+    // A task that waits in a loop (hpx_main often does) yields every few microseconds and goes on right away on the same thread:
+    // millions of tiny slices. Pieces with a gap of at most this long (microseconds) are read as one slice. evahpx-tasks joins
+    // them too, this is for files made before it did.
+    static constexpr double kJoinUs = 1.0;
     struct Dep
     {
         quint64 from, to;
@@ -218,6 +230,7 @@ private:
     QVector<int> m_nameCount;
     QVector<double> m_nameTotal;
     double m_tmin = 0, m_tmax = 0;
+    double m_pieceCount = 0;
     int m_taskCount = 0, m_sliceCount = 0, m_localities = 0;
 };
 

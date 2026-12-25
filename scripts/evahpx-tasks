@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""evahpx-tasks RUN_DIR|FILE... [-o tasks.csv] [--run NAME] [--min-us N]
+"""evahpx-tasks RUN_DIR|FILE... [-o tasks.csv] [--run NAME] [--min-us N] [--join-us N]
 
 Makes the task file of EvaHPX (CSV, see docs/task_file_format.md) out of the task logs of HPX (HPX_TASK_LOG, see
 docs/task_log_format.md): one row for every time a task ran on a worker thread, and the links between the tasks.
@@ -46,6 +46,24 @@ def read_offsets(path):
     return offsets
 
 
+def join_slices(rows, max_gap):
+    """A task that waits in a loop (hpx_main often does) yields every few microseconds and goes on right away: millions of tiny
+    slices. Those that follow each other on the same worker thread with a gap of at most max_gap microseconds, and with nothing
+    else in between, become one row that keeps their number and the sum of the gaps. rows: of one locality, sorted by worker and start."""
+    out = []
+    prev = None
+    for r in rows:
+        if prev is not None and prev[6] == "yielded" and prev[2] == r[2] and prev[1] == r[1] and -0.5 <= r[4] - prev[5] <= max_gap:
+            prev[9] += 1
+            prev[10] += max(0.0, r[4] - prev[5])
+            prev[5] = r[5]
+            prev[6] = r[6]
+            continue
+        prev = list(r)
+        out.append(prev)
+    return out
+
+
 def us(v):
     return ("%.3f" % v).rstrip("0").rstrip(".")
 
@@ -56,6 +74,8 @@ def main():
     ap.add_argument("-o", "--output", help="task file (default: RUN_DIR/tasks.csv, or tasks.csv)")
     ap.add_argument("--run", default="", help="name shown in the viewer")
     ap.add_argument("--min-us", type=float, default=0.0, help="leave out the slices shorter than this (microseconds)")
+    ap.add_argument("--join-us", type=float, default=1.0, help="join the slices of a task that yields and goes on right away on the same "
+                    "worker thread, if the gap is at most this long (microseconds, default 1; a negative number: keep every slice)")
     ap.add_argument("--clock-offsets", help="clock_offsets.csv (node,index,offset_us)")
     ap.add_argument("--nodes", default="", help="the node of every locality: 0=compute-00,1=compute-01,...")
     a = ap.parse_args()
@@ -80,7 +100,7 @@ def main():
     nodes = dict((int(k), v) for k, v in (x.split("=") for x in a.nodes.split(",") if "=" in x))
 
     rows, deps, steals, parcels, wakes = [], [], [], [], []      # parcels: (loc, worker, 'send'/'recv', task, name, t0, t1, parcel id)
-    n_tasks = n_slices = 0
+    n_tasks = n_slices = n_pieces = 0
     workers = {}
     for path in paths:
         log = tl.read(path)
@@ -91,6 +111,9 @@ def main():
         # task numbers are unique within a process only: the locality goes into the upper bits (the thread index of the log takes bits 40-51)
         gid = lambda x: (x | (loc << 52)) if x else 0  # noqa: E731
         recs = sorted(log.records, key=lambda r: r[4])    # in time order
+        name_of = {nid: log.name(nid) for nid in {r[3] for r in recs}}
+        good = {nid: readable(nm) for nid, nm in name_of.items()}
+        mine = []                                         # the rows of this locality
         created = {}                                      # task -> (time, parent, name)
         last_fulfilled = {}                               # future -> (time, task)
         fulfilled_on = {}                                 # future -> (time, worker): where a value was set
@@ -98,7 +121,7 @@ def main():
         starts = {}                                       # task -> [(start, worker)] of its slices
         for kind, flag, worker, nid, t, x, y in recs:
             if kind == 2:
-                created.setdefault(x, (wall(t), y, log.name(nid)))
+                created.setdefault(x, (wall(t), y, name_of[nid]))
             elif kind == 5:
                 last_fulfilled[x] = (wall(t), y)
                 fulfilled_on[x] = (wall(t), worker)
@@ -120,9 +143,8 @@ def main():
                 t0, wk, nm = begun.pop((x, y))
                 n_direct += 1
                 task = (1 << 51) | n_direct                       # no number from HPX: it is no task, make one
-                rows.append((loc, wk, gid(task), log.name(nm), t0, wall(t), "finished", 0, None))
-                parcels.append((loc, wk, "recv", gid(task), log.name(nm), t0, wall(t), "%016x:%016x" % (x, y)))
-                n_slices += 1
+                mine.append((loc, wk, gid(task), name_of[nm], t0, wall(t), "finished", 0, None, 1, 0.0))
+                parcels.append((loc, wk, "recv", gid(task), name_of[nm], t0, wall(t), "%016x:%016x" % (x, y)))
             elif kind == 10:
                 sent[y] = (wall(t), worker, x)
             elif kind == 11 and x in sent:
@@ -133,25 +155,33 @@ def main():
             if kind != 1:
                 continue
             t0, t1 = wall(t), wall(y)
-            if t1 - t0 < a.min_us:
-                continue
             c = created.get(x)
-            nm = log.name(nid)
-            if not readable(nm):                              # the name from when the task was made, if that one is good
+            nm = name_of[nid]
+            if not good[nid]:                                 # the name from when the task was made, if that one is good
                 nm = c[2] if c and readable(c[2]) else "<unnamed task>"
-            rows.append((loc, worker, gid(x), nm, t0, t1, tl.ENDS.get(flag, "?"), gid(c[1]) if c else 0, c[0] if c else None))
+            mine.append((loc, worker, gid(x), nm, t0, t1, tl.ENDS.get(flag, "?"), gid(c[1]) if c else 0, c[0] if c else None, 1, 0.0))
             starts.setdefault(x, []).append((t0, worker))
             workers.setdefault(loc, set()).add(worker)
             seen.add(x)
-            n_slices += 1
+        n_pieces += len(mine)
+        mine.sort(key=lambda r: (r[1], r[4]))
+        if a.join_us >= 0:
+            mine = join_slices(mine, a.join_us)
+        if a.min_us > 0:                                      # not the parcels (their number has bit 51 set): they are few
+            mine = [r for r in mine if r[5] - r[4] >= a.min_us or r[2] >> 51 & 1]
+        n_slices += len(mine)
+        rows += mine
         # a value that was set on one worker thread wakes a task that goes on on another one: the communication inside the locality
+        for of_task in starts.values():
+            of_task.sort()
         for tw, wk, fut, task in waits:
             f = fulfilled_on.get(fut)
             if not task or f is None or f[0] < tw - 5:
                 continue
-            nxt = [st for st in starts.get(task, []) if st[0] >= f[0]]
-            if nxt:
-                t_next, wx = min(nxt)
+            of_task = starts.get(task, [])
+            k = bisect.bisect_left(of_task, (f[0],))
+            if k < len(of_task):
+                t_next, wx = of_task[k]
                 wakes.append((loc, f[1], gid(task), f[0], t_next, wx))
         n_tasks += len(seen)
         if not log.complete:
@@ -160,12 +190,13 @@ def main():
     rows.sort(key=lambda r: (r[0], r[1], r[4]))
     with open(out, "w", newline="") as f:
         f.write("# evahpx_tasks_csv 1\n")
-        f.write("# run=%s localities=%d tasks=%d slices=%d deps=%d steals=%d\n" % (
-            name.replace(" ", "_"), len(workers), n_tasks, n_slices, len(deps), len(steals)))
+        f.write("# run=%s localities=%d tasks=%d slices=%d deps=%d steals=%d pieces=%d\n" % (
+            name.replace(" ", "_"), len(workers), n_tasks, n_slices, len(deps), len(steals), n_pieces))
         w = csv.writer(f, lineterminator="\n")
-        w.writerow(["kind", "loc", "worker", "task", "name", "t0", "t1", "end", "parent", "created", "peer"])
-        for loc, worker, task, nm, t0, t1, end, parent, created in rows:
-            w.writerow(["slice", loc, worker, task, nm, us(t0), us(t1), end, parent or "", us(created) if created else "", ""])
+        w.writerow(["kind", "loc", "worker", "task", "name", "t0", "t1", "end", "parent", "created", "peer", "pieces", "gap"])
+        for loc, worker, task, nm, t0, t1, end, parent, created, pieces, gap in rows:
+            w.writerow(["slice", loc, worker, task, nm, us(t0), us(t1), end, parent or "", us(created) if created else "", "",
+                        pieces if pieces > 1 else "", us(gap) if pieces > 1 else ""])
         for loc, frm, to, t0, t1 in deps:
             w.writerow(["dep", loc, "", frm, "", us(t0), us(t1), "", "", "", to])
         for loc, thief, victim, task, t in steals:
@@ -174,8 +205,9 @@ def main():
             w.writerow(["wake", loc, wf, task, "", us(tf), us(tn), "", "", "", wx])
         for loc, wk, what, task, nm, t0, t1, pid in parcels:      # which thread sent / ran the action of which parcel (the id as in run.csv)
             w.writerow([what, loc, wk, task or "", nm, us(t0), us(t1) if t1 != "" else "", "", "", "", pid])
-    print("evahpx-tasks: %s: %d localities, %d tasks in %d slices, %d dependencies, %d steals, %d parcel records, %d wake-ups" % (
-        out, len(workers), n_tasks, n_slices, len(deps), len(steals), len(parcels), len(wakes)))
+    print("evahpx-tasks: %s: %d localities, %d tasks in %d slices, %d dependencies, %d steals, %d parcel records, %d wake-ups%s" % (
+        out, len(workers), n_tasks, n_slices, len(deps), len(steals), len(parcels), len(wakes),
+        " (joined from %d slices)" % n_pieces if n_pieces > n_slices else ""))
 
 
 if __name__ == "__main__":

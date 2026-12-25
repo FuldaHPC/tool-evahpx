@@ -134,6 +134,7 @@ void TaskFile::unload()
     m_nameCount.clear();
     m_nameTotal.clear();
     m_taskCount = m_sliceCount = m_localities = 0;
+    m_pieceCount = 0;
     emit changed();
 }
 
@@ -153,9 +154,10 @@ bool TaskFile::load(const QUrl &url)
     struct RawDep { quint64 from, to; double t0, t1; };
     QVector<RawDep> rawDeps;
     QString runName;
-    int col[11];                                  // kind loc worker task name t0 t1 end parent created peer
-    static const char *const colNames[11] = {"kind", "loc", "worker", "task", "name", "t0", "t1", "end", "parent", "created", "peer"};
-    std::fill(col, col + 11, -1);
+    constexpr int kCols = 13;                     // kind loc worker task name t0 t1 end parent created peer pieces gap
+    int col[kCols];
+    static const char *const colNames[kCols] = {"kind", "loc", "worker", "task", "name", "t0", "t1", "end", "parent", "created", "peer", "pieces", "gap"};
+    std::fill(col, col + kCols, -1);
     bool versionSeen = false, headerSeen = false;
     int lineNo = 0;
     double tmin = 1e300, tmax = -1e300;
@@ -189,7 +191,7 @@ bool TaskFile::load(const QUrl &url)
             return fail(tr("%1, line %2: a quote is not closed").arg(shown).arg(lineNo)), false;
         if (!headerSeen) {
             for (int i = 0; i < n; ++i)
-                for (int c = 0; c < 11; ++c)
+                for (int c = 0; c < kCols; ++c)
                     if (qstrcmp(fields[i], colNames[c]) == 0)
                         col[c] = i;
             for (int c : {0, 1, 2, 3, 4, 5, 6})
@@ -210,6 +212,25 @@ bool TaskFile::load(const QUrl &url)
             s.created = *field(9) ? std::strtod(field(9), nullptr) : -1;
             const char *e = field(7);
             s.end = qstrcmp(e, "yielded") == 0 ? 1 : qstrcmp(e, "suspended") == 0 ? 2 : 0;
+            if (*field(11)) {
+                s.pieces = quint32(std::max(1, std::atoi(field(11))));
+                s.gap = float(std::strtod(field(12), nullptr));
+            }
+            m_pieceCount += s.pieces;
+            tmin = std::min(tmin, s.t0);
+            tmax = std::max(tmax, s.t1);
+            QVector<Slice> &row = rows[(quint32(loc) << 16) | quint32(worker & 0xFFFF)];
+            if (!row.isEmpty()) {
+                Slice &prev = row.last();
+                const double gap = s.t0 - prev.t1;
+                if (prev.task == s.task && prev.end == 1 && gap >= -0.5 && gap <= kJoinUs) {
+                    prev.gap += float(std::max(0.0, gap)) + s.gap;
+                    prev.pieces += s.pieces;
+                    prev.t1 = s.t1;
+                    prev.end = s.end;
+                    continue;
+                }
+            }
             const char *nm = field(4);
             if (std::strstr(nm, "\xEF\xBF\xBD"))         // the replacement character: HPX logged a name whose text was already gone
                 nm = "<unnamed task>";
@@ -220,11 +241,9 @@ bool TaskFile::load(const QUrl &url)
                 m_names.append(QString::fromUtf8(nm));
             }
             s.name = it.value();
-            rows[(quint32(loc) << 16) | quint32(worker & 0xFFFF)].append(s);
+            row.append(s);
             tasks.insert(s.task);
             locs.insert(loc);
-            tmin = std::min(tmin, s.t0);
-            tmax = std::max(tmax, s.t1);
         } else if (qstrcmp(kind, "send") == 0 || qstrcmp(kind, "recv") == 0) {      // which thread sent a parcel / ran its action
             ParcelEnds &e = m_parcels[QByteArray(field(10))];
             if (kind[0] == 's') {
@@ -267,7 +286,7 @@ bool TaskFile::load(const QUrl &url)
         {
             QVector<int> open;
             for (int i = 0; i < v.size(); ++i) {
-                v[i].excl = float(v[i].t1 - v[i].t0);
+                v[i].excl = float(v[i].ran());
                 while (!open.isEmpty() && v[open.last()].t1 <= v[i].t0)
                     open.removeLast();
                 if (!open.isEmpty())
@@ -279,7 +298,7 @@ bool TaskFile::load(const QUrl &url)
             ++m_nameCount[s.name];
             if (m_nameInternal[s.name])
                 ++m_internalSlices;
-            m_nameTotal[s.name] += s.t1 - s.t0;
+            m_nameTotal[s.name] += s.ran();
         }
         m_rowIndex.insert(kv.first, m_rows.size());
         m_rowLoc.append(int(kv.first >> 16));
@@ -675,10 +694,11 @@ QVector<double> TaskFile::utilization(int loc, double a, double b, int bins) con
             covered = std::max(covered, v[i].t1);
             if (t1 <= t0)
                 continue;
+            const double share = v[i].share();
             int k = std::clamp(int((t0 - a) / width), 0, bins - 1);
             for (double t = t0; t < t1 && k < bins; ++k) {
                 const double e = std::min(t1, a + (k + 1) * width);
-                busy[k] += e - t;
+                busy[k] += share * (e - t);
                 t = e;
             }
         }
@@ -731,16 +751,16 @@ QVector<double> TaskFile::spans(int row, double a, double b, double usPerPx) con
                 cname = -1;
             ce = std::max(ce, s.t1);
             ++cn;
-            busy += s.t1 - s.t0;
-            inSpan[s.name] += s.t1 - s.t0;
+            busy += s.ran();
+            inSpan[s.name] += s.ran();
         } else {
             flush();
             cs = s.t0;
             ce = s.t1;
             cname = s.name;
             cn = 1;
-            busy = s.t1 - s.t0;
-            inSpan[s.name] = s.t1 - s.t0;
+            busy = s.ran();
+            inSpan[s.name] = s.ran();
         }
     }
     flush();
@@ -782,6 +802,8 @@ QVariantMap TaskFile::sliceAt(int row, double t, double tolerance) const
     m["t1"] = s.t1;
     m["created"] = s.created;
     m["end"] = QString::fromLatin1(ends[s.end % 3]);
+    m["pieces"] = double(s.pieces);
+    m["gap"] = double(s.gap);
     m["row"] = row;
     m["index"] = best;
     return m;
