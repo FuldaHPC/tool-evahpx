@@ -207,6 +207,8 @@ QVariantMap TaskFile::workerLoad(double a, double b) const
     auto driver = [&](int name) { return name >= 0 && m_names.value(name).startsWith(QLatin1String("hpx_main")); };
     QVariantList rows;
     for (int r = 0; r < m_rows.size(); ++r) {
+        if (!isWorker(r))
+            continue;
         double sum = 0;
         for (const Slice &s : m_rows[r]) {
             if (s.t1 <= a || s.t0 >= b || skipped(s) || driver(s.name))
@@ -299,11 +301,14 @@ QVariantMap TaskFile::memoryHome(double a, double b, int group) const
     for (int w : m_tileHome)
         nDom = std::max(nDom, w / group + 1);
     for (int w : m_rowWorker)
-        nDom = std::max(nDom, w / group + 1);
+        if (w != kOtherThread)
+            nDom = std::max(nDom, w / group + 1);
     QVector<double> matrix(nDom * nDom, 0.0), home(nDom, 0.0), all(nDom, 0.0);
     QVector<QVector<double>> gemmTimes(4);
     long local = 0, total = 0, tasksSeen = 0;
     for (int r = 0; r < m_rows.size(); ++r) {
+        if (!isWorker(r))
+            continue;
         const int dom = (r < m_rowWorker.size() ? m_rowWorker[r] : r) / group;
         for (const Slice &s : m_rows[r]) {
             if (s.t0 < a || s.t0 >= b || skipped(s) || s.name < 0 || s.name >= parsed.size() || parsed[s.name].kind < 0)

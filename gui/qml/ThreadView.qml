@@ -613,6 +613,7 @@ Item {
 
     // how to read the picture
     Text {
+        id: helpText
         x: root.labelW; y: root.axisH + root.plotH + (root.showChain ? 70 : 5)
         width: root.plotW
         color: "#bbbbbb"; font.pixelSize: 11; wrapMode: Text.WordWrap
@@ -622,9 +623,9 @@ Item {
 
     // the names of the tasks that take the most time
     Flow {
-        x: root.labelW; y: root.axisH + root.plotH + (root.showChain ? 104 : 40)
+        x: root.labelW; y: helpText.y + helpText.height + 8       // the help text needs a third line when the panel is wide
         width: root.plotW - 300
-        height: root.legendH - (root.showChain ? 106 : 42)
+        height: Math.max(0, root.axisH + root.plotH + root.legendH - 2 - y)
         clip: true
         spacing: 12
         Repeater {

@@ -211,6 +211,8 @@ bool TaskFile::load(const QUrl &url)
             const char *e = field(7);
             s.end = qstrcmp(e, "yielded") == 0 ? 1 : qstrcmp(e, "suspended") == 0 ? 2 : 0;
             const char *nm = field(4);
+            if (std::strstr(nm, "\xEF\xBF\xBD"))         // the replacement character: HPX logged a name whose text was already gone
+                nm = "<unnamed task>";
             const QByteArray key = QByteArray::fromRawData(nm, int(strlen(nm)));
             auto it = nameIndex.find(key);
             if (it == nameIndex.end()) {
@@ -659,7 +661,7 @@ QVector<double> TaskFile::utilization(int loc, double a, double b, int bins) con
     QVector<double> busy(bins, 0.0);
     const double width = (b - a) / bins;
     for (int r = 0; r < m_rows.size(); ++r) {
-        if (m_rowLoc[r] != loc)
+        if (m_rowLoc[r] != loc || !isWorker(r))
             continue;
         ++workers;
         const QVector<Slice> &v = m_rows[r];

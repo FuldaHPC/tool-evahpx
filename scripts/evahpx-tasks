@@ -18,6 +18,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import evahpx_tasklog as tl  # noqa: E402
 
 
+def readable(name):
+    """False for a name whose text was already gone when HPX logged it (then it holds bytes that are no UTF-8)."""
+    return "\ufffd" not in name
+
+
 def node_of_rank(run_dir, rank):
     """Name of the node of a locality, from the header of its MPI log (bytes 24 to 56)."""
     for name in ("evahpx.mpi.%d.bin", "eduhpx.mpi.%d.bin", "edumpi.%d.bin"):     # eduhpx: first release, edumpi: EduMPI_measurement
@@ -131,7 +136,10 @@ def main():
             if t1 - t0 < a.min_us:
                 continue
             c = created.get(x)
-            rows.append((loc, worker, gid(x), log.name(nid), t0, t1, tl.ENDS.get(flag, "?"), gid(c[1]) if c else 0, c[0] if c else None))
+            nm = log.name(nid)
+            if not readable(nm):                              # the name from when the task was made, if that one is good
+                nm = c[2] if c and readable(c[2]) else "<unnamed task>"
+            rows.append((loc, worker, gid(x), nm, t0, t1, tl.ENDS.get(flag, "?"), gid(c[1]) if c else 0, c[0] if c else None))
             starts.setdefault(x, []).append((t0, worker))
             workers.setdefault(loc, set()).add(worker)
             seen.add(x)

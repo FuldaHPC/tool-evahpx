@@ -25,6 +25,7 @@ class TaskFile : public QObject
     Q_PROPERTY(QString name READ name NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
     Q_PROPERTY(QStringList rowLabels READ rowLabels NOTIFY changed)   // "L0 w3": one row per locality and worker thread
+    Q_PROPERTY(int workerCount READ workerCount NOTIFY changed)       // rows that are worker threads of HPX (not the rows "other")
     Q_PROPERTY(QStringList names READ names NOTIFY changed)           // what the tasks are called, spans() and sliceAt() give numbers
     Q_PROPERTY(QVector<int> nameFamily READ nameFamily NOTIFY changed) // per name: the first name that differs from it only in trailing _<number> parts (one colour per family)
     Q_PROPERTY(bool hasTileMap READ hasTileMap NOTIFY changed)          // a tilemap.txt was found next to the task file
@@ -169,6 +170,10 @@ private:
             return !m_showBackground;
         return m_hideInternal && m_nameInternal[s.name];
     }
+    // a row "other" holds what ran on a thread that is no worker of HPX: it has no worker number and does not count as a worker thread
+    static constexpr int kOtherThread = 0xFFFF;
+    bool isWorker(int row) const { return row >= 0 && row < m_rowWorker.size() && m_rowWorker[row] != kOtherThread; }
+    int workerCount() const { return int(m_rowWorker.size() - m_rowWorker.count(kOtherThread)); }
     void fail(const QString &message);
     int rowOfTask(quint64 task, int *index) const;    // row and index of the first slice of a task, -1 if none
 
