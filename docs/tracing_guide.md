@@ -59,7 +59,7 @@ $EVAHPX/scripts/install-hpx.sh --mpi-prefix $HOME/evahpx_mpi --prefix $HOME/evah
     --build-dir /tmp/evahpx-hpx-build --jobs 32
 ```
 
-The log is off unless you switch it on with `HPX_PARCEL_LOG` (see section 5), so this HPX is also fine for normal runs; the cost of the log is described in the [README](../README.md#overhead). Nothing is attached or connected at run time: the Tracy profiler that HPX can use is only compiled in as a switch for the hooks and never started. Options and details: [install.md](install.md).
+The log is off unless you switch it on with `HPX_PARCEL_LOG` (see section 5), so this HPX is also fine for normal runs. Nothing is attached or connected at run time: the Tracy profiler that HPX can use is only compiled in as a switch for the hooks and never started. Options and details: [install.md](install.md).
 
 At the end the script checks that the installed HPX contains the parcel log, and prints how to build your program against it (the `HPX_DIR`) and which library path to use.
 
@@ -198,7 +198,7 @@ The result of the sample, hierarchical broadcast of 16 localities on 4 nodes, is
 
 ## Cost of the measurement
 
-Measuring is not free: the measuring MPI and the parcel log slow the program down a little, so use it to *understand* a run, not to time it. The numbers, measured with a communication-only benchmark (a worst case), are in the [README](../README.md#overhead). Do not attach the Tracy profiler on top: a connected Tracy capture slows HPX down by a factor of 10 to 25.
+Measuring is not free: the measuring MPI and the parcel log slow the program down a little, so use it to *understand* a run, not to time it. Do not attach the Tracy profiler on top: a connected Tracy capture slows HPX down by a factor of 10 to 25.
 
 ## If something does not work
 

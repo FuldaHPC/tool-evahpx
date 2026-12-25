@@ -89,23 +89,6 @@ are not tested yet.
 ([#8977](https://github.com/TheHPXProject/hpx/pull/8977), [#8979](https://github.com/TheHPXProject/hpx/pull/8979)). Until they are in a
 release, the patched HPX of `scripts/install-hpx.sh` is needed.
 
-## Overhead
-
-Measuring is not free, so use it to *understand* a run, not to time it. The numbers are for HPX broadcasts and nothing else, which is a worst case:
-
-- **The measuring MPI** adds about 9 % (flat) and 7 % (hierarchical) to a broadcast of 64 KiB, compared with stock Open MPI (4 localities on one node).
-- **The parcel log** hardly changes the median, **the task log** makes a few broadcasts much slower. Measured with the patched HPX and the measuring MPI,
-  48 localities with 4 threads each on one node, 5 runs per case:
-
-| Time per broadcast, median (mean) | No HPX log | Parcel log | Parcel log and task log |
-|---|---|---|---|
-| 64 KiB, flat | 885 µs (886 µs) | 880 µs (896 µs) | 880 µs (896 µs) |
-| 64 KiB, hierarchical | 147 µs (150 µs) | 139 µs (149 µs) | 145 µs (207 µs) |
-| 8 B | 33 µs (33 µs) | 33 µs (37 µs) | 34 µs (79 µs) |
-
-With the task log, about 2 % of the small and of the hierarchical broadcasts took longer than 2 ms. So record the worker threads only when you need them,
-and do not take a single slow broadcast in such a run as a property of the program.
-
 ## Screenshots
 
 | Hierarchical broadcast | Tree of the broadcast |
