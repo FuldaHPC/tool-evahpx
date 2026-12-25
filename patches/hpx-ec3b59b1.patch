@@ -289,7 +289,7 @@
              data_.parcel_id_.get_lsb(),
              naming::get_locality_id_from_gid(data_.source_id_));
  #endif
-@@ -479,8 +480,17 @@
+@@ -479,8 +480,19 @@
          }
  
          // continuation support, this is handled in the transfer action
@@ -300,16 +300,18 @@
 +            std::uint64_t const id_msb = data_.parcel_id_.get_msb();
 +            std::uint64_t const id_lsb = data_.parcel_id_.get_lsb();
 +#endif
-+            action_->load_schedule(ar, HPX_MOVE(data_.dest_), p.first, p.second,
++            [[maybe_unused]] bool const executed = action_->load_schedule(ar, HPX_MOVE(data_.dest_), p.first, p.second,
 +                num_thread, deferred_schedule);
 +#if defined(HPX_HAVE_PARCEL_PROFILING)
-+            hpx::tracing::detail::parcel_done_impl(id_msb, id_lsb);
++            // only if the action has run right here, not if a new thread runs it
++            if (executed)
++                hpx::tracing::detail::parcel_done_impl(id_msb, id_lsb);
 +#endif
 +        }
  
          return false;
      }
-@@ -509,7 +519,7 @@
+@@ -509,7 +521,7 @@
          HPX_TRACING_MARK_EVENT("parcel_scheduled");
  
  #if defined(HPX_HAVE_PARCEL_PROFILING)
@@ -318,6 +320,20 @@
              data_.parcel_id_.get_lsb(),
              naming::get_locality_id_from_gid(data_.source_id_),
              reinterpret_cast<std::uint64_t>(
+@@ -518,8 +530,12 @@
+ 
+         // dispatch action, register work item either with or without
+         // continuation support, this is handled in the transfer action
+-        action_->schedule_thread(
++        [[maybe_unused]] bool const executed = action_->schedule_thread(
+             HPX_MOVE(data_.dest_), p.first, p.second, num_thread);
++#if defined(HPX_HAVE_PARCEL_PROFILING)
++        if (executed)
++            hpx::tracing::detail::parcel_done_impl(data_.parcel_id_.get_msb(), data_.parcel_id_.get_lsb());
++#endif
+         return false;
+     }
+ 
 --- a/libs/full/parcelset/src/parcelhandler.cpp
 +++ b/libs/full/parcelset/src/parcelhandler.cpp
 @@ -697,7 +697,8 @@
@@ -382,3 +398,310 @@
              write_handler_type f = hpx::bind_front(
                  &detail::parcel_sent_handler, HPX_MOVE(handlers[i]));
  
+--- a/libs/full/actions/include/hpx/actions/base_action.hpp
++++ b/libs/full/actions/include/hpx/actions/base_action.hpp
+@@ -90,7 +90,10 @@
+         virtual bool does_termination_detection() const = 0;
+ 
+         /// Perform thread initialization
+-        virtual void schedule_thread(naming::gid_type const& target,
++        ///
++        /// \returns      This function returns whether the action was executed
++        ///               right away, as opposed to by a new thread.
++        virtual bool schedule_thread(naming::gid_type const& target,
+             naming::address_type lva, naming::component_type comptype,
+             std::size_t num_thread) = 0;
+ 
+@@ -116,7 +119,11 @@
+         virtual void load(serialization::input_archive& ar) = 0;
+         virtual void save(serialization::output_archive& ar) = 0;
+ 
+-        virtual void load_schedule(serialization::input_archive& ar,
++        /// Load the action and schedule it, unless it is deferred
++        ///
++        /// \returns      This function returns whether the action was executed
++        ///               right away, as opposed to by a new thread or not yet.
++        virtual bool load_schedule(serialization::input_archive& ar,
+             naming::gid_type&& target, naming::address_type lva,
+             naming::component_type comptype, std::size_t num_thread,
+             bool& deferred_schedule) = 0;
+--- a/libs/full/actions/include/hpx/actions/post_helper.hpp
++++ b/libs/full/actions/include/hpx/actions/post_helper.hpp
+@@ -108,11 +108,13 @@
+     }
+ 
+     ///////////////////////////////////////////////////////////////////////////
++    // The functions post_helper::call return whether the action was executed
++    // right away, as opposed to by a new thread.
+     template <typename Action>
+     struct post_helper<Action, /*DirectExecute=*/false>
+     {
+         template <typename... Ts>
+-        static void call(threads::thread_init_data&& data,
++        static bool call(threads::thread_init_data&& data,
+             hpx::id_type const& target, naming::address::address_type lva,
+             naming::address::component_type comptype, Ts&&... vs)
+         {
+@@ -125,15 +127,17 @@
+             {
+                 call_async<Action>(HPX_MOVE(data), target, lva, comptype,
+                     HPX_FORWARD(Ts, vs)...);
++                return false;
+             }
+             else
+             {
+                 call_sync<Action>(lva, comptype, HPX_FORWARD(Ts, vs)...);
++                return true;
+             }
+         }
+ 
+         template <typename Continuation, typename... Ts>
+-        static void call(threads::thread_init_data&& data, Continuation&& cont,
++        static bool call(threads::thread_init_data&& data, Continuation&& cont,
+             hpx::id_type const& target, naming::address::address_type lva,
+             naming::address::component_type comptype, Ts&&... vs)
+         {
+@@ -147,11 +151,13 @@
+                 call_async<Action>(HPX_MOVE(data),
+                     HPX_FORWARD(Continuation, cont), target, lva, comptype,
+                     HPX_FORWARD(Ts, vs)...);
++                return false;
+             }
+             else
+             {
+                 call_sync<Action>(HPX_FORWARD(Continuation, cont), lva,
+                     comptype, HPX_FORWARD(Ts, vs)...);
++                return true;
+             }
+         }
+     };
+@@ -162,7 +168,7 @@
+     {
+         // If local and to be directly executed, just call the function
+         template <typename... Ts>
+-        HPX_FORCEINLINE static void call(threads::thread_init_data&& data,
++        HPX_FORCEINLINE static bool call(threads::thread_init_data&& data,
+             hpx::id_type const& target, naming::address::address_type lva,
+             naming::address::component_type comptype, Ts&&... vs)
+         {
+@@ -172,16 +178,18 @@
+                 !threads::threadmanager_is_at_least(hpx::state::running))
+             {
+                 call_sync<Action>(lva, comptype, HPX_FORWARD(Ts, vs)...);
++                return true;
+             }
+             else
+             {
+                 call_async<Action>(HPX_MOVE(data), target, lva, comptype,
+                     HPX_FORWARD(Ts, vs)...);
++                return false;
+             }
+         }
+ 
+         template <typename Continuation, typename... Ts>
+-        HPX_FORCEINLINE static void call(threads::thread_init_data&& data,
++        HPX_FORCEINLINE static bool call(threads::thread_init_data&& data,
+             Continuation&& cont, hpx::id_type const& target,
+             naming::address::address_type lva,
+             naming::address::component_type comptype, Ts&&... vs)
+@@ -193,12 +201,14 @@
+             {
+                 call_sync<Action>(HPX_FORWARD(Continuation, cont), lva,
+                     comptype, HPX_FORWARD(Ts, vs)...);
++                return true;
+             }
+             else
+             {
+                 call_async<Action>(HPX_MOVE(data),
+                     HPX_FORWARD(Continuation, cont), target, lva, comptype,
+                     HPX_FORWARD(Ts, vs)...);
++                return false;
+             }
+         }
+     };
+--- a/libs/full/actions/include/hpx/actions/transfer_action.hpp
++++ b/libs/full/actions/include/hpx/actions/transfer_action.hpp
+@@ -86,13 +86,13 @@
+             naming::address::component_type comptype) override;
+ 
+         template <std::size_t... Is>
+-        void schedule_thread(util::index_pack<Is...>,
++        bool schedule_thread(util::index_pack<Is...>,
+             naming::gid_type const& target_gid,
+             naming::address::address_type lva,
+             naming::address::component_type comptype, std::size_t num_thread);
+ 
+         // schedule a new thread
+-        void schedule_thread(naming::gid_type const& target_gid,
++        bool schedule_thread(naming::gid_type const& target_gid,
+             naming::address::address_type lva,
+             naming::address::component_type comptype,
+             std::size_t num_thread) override;
+@@ -104,7 +104,7 @@
+         // saving ...
+         void save(hpx::serialization::output_archive& ar) override;
+ 
+-        void load_schedule(serialization::input_archive& ar,
++        bool load_schedule(serialization::input_archive& ar,
+             naming::gid_type&& target, naming::address_type lva,
+             naming::component_type comptype, std::size_t num_thread,
+             bool& deferred_schedule) override;
+@@ -155,7 +155,7 @@
+ 
+     template <typename Action>
+     template <std::size_t... Is>
+-    void transfer_action<Action>::schedule_thread(util::index_pack<Is...>,
++    bool transfer_action<Action>::schedule_thread(util::index_pack<Is...>,
+         naming::gid_type const& target_gid, naming::address::address_type lva,
+         naming::address::component_type comptype, std::size_t /*num_thread*/)
+     {
+@@ -185,21 +185,24 @@
+             actions::action_stacksize<Action>() :
+             this->stacksize_;
+ 
+-        hpx::detail::post_helper<typename base_type::derived_type>::call(
++        return hpx::detail::post_helper<typename base_type::derived_type>::call(
+             HPX_MOVE(data), HPX_MOVE(target), lva, comptype,
+             HPX_MOVE(hpx::get<Is>(this->arguments_))...);
+     }
+ 
+     template <typename Action>
+-    void transfer_action<Action>::schedule_thread(
++    bool transfer_action<Action>::schedule_thread(
+         naming::gid_type const& target_gid, naming::address::address_type lva,
+         naming::address::component_type comptype, std::size_t num_thread)
+     {
+-        schedule_thread(typename util::make_index_pack<Action::arity>::type(),
+-            target_gid, lva, comptype, num_thread);
++        bool const executed = schedule_thread(
++            typename util::make_index_pack<Action::arity>::type(), target_gid,
++            lva, comptype, num_thread);
+ 
+         // keep track of number of invocations
+         this->increment_invocation_count();
++
++        return executed;
+     }
+ 
+     template <typename Action>
+@@ -215,7 +218,7 @@
+     }
+ 
+     template <typename Action>
+-    void transfer_action<Action>::load_schedule(
++    bool transfer_action<Action>::load_schedule(
+         serialization::input_archive& ar, naming::gid_type&& target,
+         naming::address_type lva, naming::component_type comptype,
+         std::size_t num_thread, bool& deferred_schedule)
+@@ -229,7 +232,7 @@
+             // i.e. if we are not the last parcel, return immediately
+             if constexpr (base_type::direct_execution::value)
+             {
+-                return;
++                return false;
+             }
+ 
+             // If this is not a direct action, we can safely set
+@@ -237,7 +240,8 @@
+             deferred_schedule = false;
+         }
+ 
+-        schedule_thread(HPX_MOVE(target), lva, comptype, num_thread);
++        return schedule_thread(
++            HPX_MOVE(target), lva, comptype, num_thread);
+     }
+ 
+     // define registration function
+--- a/libs/full/async_distributed/include/hpx/async_distributed/transfer_continuation_action.hpp
++++ b/libs/full/async_distributed/include/hpx/async_distributed/transfer_continuation_action.hpp
+@@ -94,13 +94,13 @@
+             naming::address::component_type comptype) override;
+ 
+         template <std::size_t... Is>
+-        void schedule_thread(util::index_pack<Is...>,
++        bool schedule_thread(util::index_pack<Is...>,
+             naming::gid_type const& target_gid,
+             naming::address::address_type lva,
+             naming::address::component_type comptype, std::size_t num_thread);
+ 
+         // schedule a new thread
+-        void schedule_thread(naming::gid_type const& target_gid,
++        bool schedule_thread(naming::gid_type const& target_gid,
+             naming::address::address_type lva,
+             naming::address::component_type comptype,
+             std::size_t num_thread) override;
+@@ -112,7 +112,7 @@
+         // saving ...
+         void save(hpx::serialization::output_archive& ar) override;
+ 
+-        void load_schedule(serialization::input_archive& ar,
++        bool load_schedule(serialization::input_archive& ar,
+             naming::gid_type&& target, naming::address_type lva,
+             naming::component_type comptype, std::size_t num_thread,
+             bool& deferred_schedule) override;
+@@ -172,7 +172,7 @@
+ 
+     template <typename Action>
+     template <std::size_t... Is>
+-    void transfer_continuation_action<Action>::schedule_thread(
++    bool transfer_continuation_action<Action>::schedule_thread(
+         util::index_pack<Is...>, naming::gid_type const& target_gid,
+         naming::address::address_type lva,
+         naming::address::component_type comptype, std::size_t /*num_thread*/)
+@@ -203,21 +203,24 @@
+             actions::action_stacksize<Action>() :
+             this->stacksize_;
+ 
+-        hpx::detail::post_helper<typename base_type::derived_type>::call(
++        return hpx::detail::post_helper<typename base_type::derived_type>::call(
+             HPX_MOVE(data), HPX_MOVE(cont_), HPX_MOVE(target), lva, comptype,
+             HPX_MOVE(hpx::get<Is>(this->arguments_))...);
+     }
+ 
+     template <typename Action>
+-    void transfer_continuation_action<Action>::schedule_thread(
++    bool transfer_continuation_action<Action>::schedule_thread(
+         naming::gid_type const& target_gid, naming::address::address_type lva,
+         naming::address::component_type comptype, std::size_t num_thread)
+     {
+-        schedule_thread(typename util::make_index_pack<Action::arity>::type(),
+-            target_gid, lva, comptype, num_thread);
++        bool const executed = schedule_thread(
++            typename util::make_index_pack<Action::arity>::type(), target_gid,
++            lva, comptype, num_thread);
+ 
+         // keep track of number of invocations
+         this->increment_invocation_count();
++
++        return executed;
+     }
+ 
+     template <typename Action>
+@@ -237,7 +240,7 @@
+     }
+ 
+     template <typename Action>
+-    void transfer_continuation_action<Action>::load_schedule(
++    bool transfer_continuation_action<Action>::load_schedule(
+         serialization::input_archive& ar, naming::gid_type&& target,
+         naming::address_type lva, naming::component_type comptype,
+         std::size_t num_thread, bool& deferred_schedule)
+@@ -251,7 +254,7 @@
+             // i.e. if we are not the last parcel, return immediately
+             if constexpr (base_type::direct_execution::value)
+             {
+-                return;
++                return false;
+             }
+ 
+             // If this is not a direct action, we can safely set
+@@ -259,7 +262,8 @@
+             deferred_schedule = false;
+         }
+ 
+-        schedule_thread(HPX_MOVE(target), lva, comptype, num_thread);
++        return schedule_thread(
++            HPX_MOVE(target), lva, comptype, num_thread);
+     }
+ 
+     template <typename Action>

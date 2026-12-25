@@ -61,16 +61,18 @@ C,<id>,<action name>,<creating thread>,<time>   the parcel was handed to the sen
 S,<id>,<size>,<to locality>,<time>              the parcel was sent
 R,<id>,<from locality>,<time>                   the parcel arrived (header decoded)
 P,<id>,<from locality>,<time>,<parent thread>   the action was put on the scheduler
-D,<id>,<time>                                   scheduling of the action returned
+D,<id>,<time>                                   the action has run right away (not if a new thread runs it)
 ```
 
 `evahpx-merge` joins these files with the MPI log into the run file.
 
 ## Update to a newer HPX
 
-The patch touches four files: `libs/core/tracing/src/backends/tracy.cpp`,
-`libs/core/tracing/include/hpx/tracing/backends/tracy.hpp`, `libs/full/parcelset/src/parcel.cpp` and
-`libs/full/parcelset/src/parcelhandler.cpp`. To move to a newer commit: check out that commit, apply the old patch (with `patch -p1`;
+The patch touches eight files: `libs/core/tracing/src/backends/tracy.cpp`,
+`libs/core/tracing/include/hpx/tracing/backends/tracy.hpp`, `libs/full/parcelset/src/parcel.cpp`,
+`libs/full/parcelset/src/parcelhandler.cpp`, `base_action.hpp`, `post_helper.hpp` and `transfer_action.hpp` in
+`libs/full/actions/include/hpx/actions/`, and
+`libs/full/async_distributed/include/hpx/async_distributed/transfer_continuation_action.hpp`. To move to a newer commit: check out that commit, apply the old patch (with `patch -p1`;
 fix rejected hunks by hand), write the new patch with `diff -u`, and set `HPX_COMMIT` and `HPX_TARBALL_SHA256` in
 `scripts/install-hpx.sh`. Then run the broadcast test and compare the event counts with the old version.
 

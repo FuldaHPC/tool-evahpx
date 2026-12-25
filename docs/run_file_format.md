@@ -22,7 +22,7 @@ Columns are found by name, their order does not matter, unknown columns are igno
 | `mpi_recv_end` | the receive completed (the message arrived) |
 | `hpx_send_event` | HPX noticed the send has completed |
 | `hpx_recv` | HPX has the parcel (receive event) |
-| `hpx_done` | the action finished |
+| `hpx_done` | the action finished (only if it ran right away on the thread that received the parcel, as direct actions do) |
 
 All times: microseconds since the epoch on the clock of the first node (nodes already corrected: the offsets of the ping-pong refined with the fastest MPI messages of each pair of nodes), `-1` or empty = unknown.
 A message without `mpi_send_end` or `mpi_recv_end` is counted but not drawn.

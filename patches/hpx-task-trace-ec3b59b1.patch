@@ -1185,20 +1185,20 @@ index 2466c36..ef83254 100644
  namespace hpx::parcelset::detail {
  
      parcel_data::parcel_data()
-@@ -485,8 +492,13 @@ namespace hpx::parcelset::detail {
+@@ -485,8 +492,13 @@
              std::uint64_t const id_msb = data_.parcel_id_.get_msb();
              std::uint64_t const id_lsb = data_.parcel_id_.get_lsb();
  #endif
 +            bool const logged = hpx::tracing::detail::task_log_on();
 +            if (logged)
 +                hpx::tracing::detail::task_log_parcel_exec(true, id_msb, id_lsb, get_action_name());
-             action_->load_schedule(ar, HPX_MOVE(data_.dest_), p.first, p.second,
+             [[maybe_unused]] bool const executed = action_->load_schedule(ar, HPX_MOVE(data_.dest_), p.first, p.second,
                  num_thread, deferred_schedule);
 +            if (logged)
 +                hpx::tracing::detail::task_log_parcel_exec(false, id_msb, id_lsb, nullptr);
  #if defined(HPX_HAVE_PARCEL_PROFILING)
-             hpx::tracing::detail::parcel_done_impl(id_msb, id_lsb);
- #endif
+             // only if the action has run right here, not if a new thread runs it
+             if (executed)
 diff --git a/libs/full/parcelset/src/parcelhandler.cpp b/libs/full/parcelset/src/parcelhandler.cpp
 index 1176626..5a4163d 100644
 --- a/libs/full/parcelset/src/parcelhandler.cpp
