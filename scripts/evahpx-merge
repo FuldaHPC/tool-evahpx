@@ -91,7 +91,7 @@ def main():
     ap.add_argument("-o", "--output", help="run file (default: RUN_DIR/run.csv)")
     ap.add_argument("--run", default="", help="name shown in the viewer (default: the name of RUN_DIR)")
     ap.add_argument("--program", default="")
-    ap.add_argument("--header-bytes", type=int, default=66)
+    ap.add_argument("--header-bytes", type=int, default=0, help="MPI message size minus parcel size (default: found from the logs)")
     ap.add_argument("--only-collectives", action="store_true",
                     help="leave out the groups that are not a collective (start-up and shutdown traffic): small files for examples")
     a = ap.parse_args()

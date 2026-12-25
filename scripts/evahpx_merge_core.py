@@ -11,13 +11,15 @@ Inputs (one run directory):
 What is joined how:
   * Tracy send <-> Tracy recv of a parcel: exact, the parcel id is the same on both sides.
   * parcel <-> EduMPI MPI_Isend / MPI_Irecv: per (source, destination) in time order, by size.
-    The MPI message is the parcel plus a constant number of bytes (--header-bytes, 66 in our runs).
+    The MPI message is the parcel plus a constant number of bytes that depends on the HPX version (66 with HPX ec3b59b1,
+    81 with HPX f00f87de + parcel id in the header). It is found from the logs, or given with --header-bytes.
   * Tracy time -> wall clock: every locality emits "SYNC begin wall_us=<epoch us>" once, so
     wall_ns = total_ns + (wall_us * 1000 - total_ns of that message), per locality.
 
 Times in the output are microseconds since the epoch (wall clock), like the EduMPI rows.
 """
 import argparse
+import bisect
 import collections
 import csv
 import glob
@@ -185,7 +187,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("run_dir")
     ap.add_argument("--run-id", type=int, required=True, help="EduMPI run id (= Slurm job id)")
-    ap.add_argument("--header-bytes", type=int, default=66, help="MPI message size minus parcel size")
+    ap.add_argument("--header-bytes", type=int, default=0, help="MPI message size minus parcel size (0: find it from the logs)")
     ap.add_argument("--margin-us", type=int, default=5000, help="keep parcels this close to the SYNC window")
     ap.add_argument("--from-us", type=int, help="only parcels from this wall-clock time on (microseconds since the epoch)")
     ap.add_argument("--to-us", type=int, help="only parcels up to this time (e.g. the region a program reports itself)")
@@ -244,6 +246,27 @@ def main():
     send_pool, recv_pool = pool(isend), pool(irecv)
     slack_us = 20.0      # tolerance for clock reads of different layers
     after_us = 5.0       # the HPX event may not be earlier than the MPI end by more than this much
+
+    def find_header_bytes():
+        """The most frequent difference between a small parcel and the MPI messages that ended while it was being sent."""
+        seen = collections.Counter()
+        ends = {pair: [c["end"] for c in v] for pair, v in send_pool.items()}
+        for p in sends.values():
+            if p["size"] >= 4096 or not lo <= p["tracy_send_us"] <= hi:
+                continue
+            created = creates.get(p["id"], {}).get("hpx_create_us", p["tracy_send_us"] - 200)
+            v = send_pool.get((p["src"], p["dst"]), [])
+            i = bisect.bisect_left(ends.get((p["src"], p["dst"]), []), created - slack_us)
+            diffs = set()
+            while i < len(v) and v[i]["end"] <= p["tracy_send_us"] + after_us:
+                diffs.add(v[i]["size"] - p["size"])
+                i += 1
+            seen.update(d for d in diffs if 0 < d <= 256)
+        return seen.most_common(1)[0][0] if seen else 66
+
+    if args.header_bytes <= 0:
+        args.header_bytes = find_header_bytes()
+        print("parcelport header: %d bytes per message" % args.header_bytes, file=sys.stderr)
 
     def take(candidates, size_ok, lower, upper):
         for c in reversed(candidates):          # latest end first
@@ -351,7 +374,8 @@ def main():
         messages.append(rec)
 
     # Parcels that HPX sends together: the MPI parcelport packs several small parcels of one destination into one MPI message
-    # (two parcels: the sum of their sizes + header_bytes - 11, seen in the runs; more parcels: 11 less for each further one, a guess).
+    # The size of that message is the sum of the parcel sizes + header_bytes, less a few bytes for each further parcel: 11 with
+    # HPX ec3b59b1, 16 with HPX f00f87de (both seen with two parcels in the runs; more parcels: the same step again, a guess).
     # Neighbouring parcels of a pair, sent within 200 us, whose sizes add up to an unused MPI send share that send.
     alone.sort(key=lambda x: (x[1], x[0]["tracy_send_us"]))
     i = 0
@@ -364,10 +388,10 @@ def main():
             if group[-1][0]["tracy_send_us"] - group[0][0]["tracy_send_us"] > 200:
                 break
             pair = group[0][1]
-            target = sum(g[2] for g in group) + args.header_bytes - 11 * (n - 1)
+            targets = [sum(g[2] for g in group) + args.header_bytes - less * (n - 1) for less in (11, 16)]
             lower = min(g[0].get("hpx_create_us", g[0]["tracy_send_us"] - 5000) for g in group) - slack_us
             upper = max(g[0]["tracy_send_us"] for g in group) + after_us
-            sc = take(send_pool.get(pair, []), lambda sz, t=target: sz == t, lower, upper)
+            sc = take(send_pool.get(pair, []), lambda sz, t=targets: sz in t, lower, upper)
             if sc is None:
                 continue
             unmatched_mpi -= n
@@ -377,7 +401,7 @@ def main():
                 g[0]["mpi_together"] = n
             recs = [g[0] for g in group if "tracy_recv_us" in g[0]]
             if recs:
-                late.append((recs, pair, target, sc["end"] - sc["dur"], sc["end"]))     # one receive for all of them
+                late.append((recs, pair, sc["size"], sc["end"] - sc["dur"], sc["end"]))     # one receive for all of them
             i += n
             done = True
             break
