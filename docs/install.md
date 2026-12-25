@@ -57,7 +57,7 @@ time (the merge does not need it).
 File format (one event per line, times in microseconds since the epoch, `<id>` = `<msb>:<lsb>` of the parcel id in hex):
 
 ```
-C,<id>,<action name>,<creating thread>,<time>   the parcel was handed to the send path
+C,<id>,<action name>,<parent thread>,<time>     the parcel was handed to the send path (parent of the thread that created it)
 S,<id>,<size>,<to locality>,<time>              the parcel was sent
 R,<id>,<from locality>,<time>                   the parcel arrived (header decoded)
 P,<id>,<from locality>,<time>,<parent thread>   the action was put on the scheduler
