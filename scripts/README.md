@@ -21,6 +21,6 @@ automatically (outside Slurm, or with `--no-clock`, no offsets are measured, whi
 99.6 % and 99.8 % of the parcels were matched to MPI messages, and the viewer opens the result.
 
 Known cost of the measurement (broadcasts only, a worst case): the measuring MPI adds about 9 % (flat) and 7 % (hierarchical) to stock Open MPI. The parcel log
-hardly changes the median, the task log (`--tasks`) makes a few broadcasts much slower. Numbers: *Overhead* in the [README](../README.md#overhead).
+hardly changes the median, the task log (`--tasks`) makes a few broadcasts much slower.
 
 A step-by-step description from the installs to the first trace: [../docs/tracing_guide.md](../docs/tracing_guide.md).
