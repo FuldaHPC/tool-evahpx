@@ -454,7 +454,7 @@ QVariantList TaskFile::findingsIn(double a0, double b0) const
         bool merged = false;
         if (f.loc >= 0)
             for (Group &g : groups)
-                if (g.f.kind == f.kind && g.f.brief == f.brief && std::abs(g.f.a - f.a) <= 0.1 * (g.f.b - g.f.a) + 1 && std::abs(g.f.b - f.b) <= 0.1 * (g.f.b - g.f.a) + 1) {
+                if (g.f.kind == f.kind && g.f.brief == f.brief && !g.locs.contains(f.loc) && std::abs(g.f.a - f.a) <= 0.1 * (g.f.b - g.f.a) + 1 && std::abs(g.f.b - f.b) <= 0.1 * (g.f.b - g.f.a) + 1) {
                     g.locs.append(f.loc);
                     g.f.weight = std::max(g.f.weight, f.weight);
                     merged = true;
