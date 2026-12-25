@@ -330,25 +330,55 @@
                  p.parcel_id().get_lsb(), p.size(), p.destination_locality_id());
  #endif
          }
-@@ -830,6 +831,10 @@
+@@ -829,6 +830,10 @@
+         }
  
          // properly initialize parcel
-         init_parcel(p);
 +#if defined(HPX_HAVE_PARCEL_PROFILING)
-+        hpx::tracing::detail::parcel_created_impl(p.parcel_id().get_msb(), p.parcel_id().get_lsb(),
-+            p.get_action_name(), reinterpret_cast<std::uint64_t>(p.get_parent_thread_id().get()));
++        // a parcel that is routed through AGAS comes here again with its id, it is logged only once
++        bool const is_new = !p.parcel_id();
 +#endif
+         init_parcel(p);
  
          bool resolved_locally = true;
+@@ -838,6 +843,14 @@
+             resolved_locally = agas::resolve_local(gid, addr);
+         }
  
-@@ -1040,6 +1045,10 @@
- 
-             // properly initialize parcel
-             init_parcel(p);
 +#if defined(HPX_HAVE_PARCEL_PROFILING)
++        if (is_new)
++        {
 +            hpx::tracing::detail::parcel_created_impl(p.parcel_id().get_msb(), p.parcel_id().get_lsb(),
 +                p.get_action_name(), reinterpret_cast<std::uint64_t>(p.get_parent_thread_id().get()));
++        }
 +#endif
++
+         write_handler_type wrapped_f =
+             hpx::bind_front(&detail::parcel_sent_handler, HPX_MOVE(f));
+ 
+@@ -1039,6 +1052,10 @@
+             parcel& p = parcels[i];
+ 
+             // properly initialize parcel
++#if defined(HPX_HAVE_PARCEL_PROFILING)
++            // a parcel that is routed through AGAS comes here again with its id, it is logged only once
++            bool const is_new = !p.parcel_id();
++#endif
+             init_parcel(p);
  
              bool resolved_locally = true;
-             naming::address& addr = p.addr();
+@@ -1049,6 +1066,14 @@
+                 resolved_locally = agas::resolve_local(p.destination(), addr);
+             }
+ 
++#if defined(HPX_HAVE_PARCEL_PROFILING)
++            if (is_new)
++            {
++                hpx::tracing::detail::parcel_created_impl(p.parcel_id().get_msb(), p.parcel_id().get_lsb(),
++                    p.get_action_name(), reinterpret_cast<std::uint64_t>(p.get_parent_thread_id().get()));
++            }
++#endif
++
+             write_handler_type f = hpx::bind_front(
+                 &detail::parcel_sent_handler, HPX_MOVE(handlers[i]));
+ 

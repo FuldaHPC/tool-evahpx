@@ -1203,7 +1203,7 @@ diff --git a/libs/full/parcelset/src/parcelhandler.cpp b/libs/full/parcelset/src
 index 1176626..5a4163d 100644
 --- a/libs/full/parcelset/src/parcelhandler.cpp
 +++ b/libs/full/parcelset/src/parcelhandler.cpp
-@@ -66,6 +66,13 @@ namespace hpx::detail {
+@@ -66,6 +66,13 @@
  }    // namespace hpx::detail
  
  ///////////////////////////////////////////////////////////////////////////////
@@ -1217,21 +1217,21 @@ index 1176626..5a4163d 100644
  namespace hpx::parcelset {
  
      namespace {
-@@ -834,6 +841,8 @@ namespace hpx::parcelset {
- #if defined(HPX_HAVE_PARCEL_PROFILING)
-         hpx::tracing::detail::parcel_created_impl(p.parcel_id().get_msb(), p.parcel_id().get_lsb(),
-             p.get_action_name(), reinterpret_cast<std::uint64_t>(p.get_parent_thread_id().get()));
-+        if (hpx::tracing::detail::task_log_on())
-+            hpx::tracing::detail::task_log_parcel_sent(p.parcel_id().get_msb(), p.parcel_id().get_lsb());
- #endif
- 
-         bool resolved_locally = true;
-@@ -1048,6 +1057,8 @@ namespace hpx::parcelset {
- #if defined(HPX_HAVE_PARCEL_PROFILING)
+@@ -848,6 +855,8 @@
+         {
              hpx::tracing::detail::parcel_created_impl(p.parcel_id().get_msb(), p.parcel_id().get_lsb(),
                  p.get_action_name(), reinterpret_cast<std::uint64_t>(p.get_parent_thread_id().get()));
-+        if (hpx::tracing::detail::task_log_on())
-+            hpx::tracing::detail::task_log_parcel_sent(p.parcel_id().get_msb(), p.parcel_id().get_lsb());
++            if (hpx::tracing::detail::task_log_on())
++                hpx::tracing::detail::task_log_parcel_sent(p.parcel_id().get_msb(), p.parcel_id().get_lsb());
+         }
  #endif
  
-             bool resolved_locally = true;
+@@ -1071,6 +1080,8 @@
+             {
+                 hpx::tracing::detail::parcel_created_impl(p.parcel_id().get_msb(), p.parcel_id().get_lsb(),
+                     p.get_action_name(), reinterpret_cast<std::uint64_t>(p.get_parent_thread_id().get()));
++                if (hpx::tracing::detail::task_log_on())
++                    hpx::tracing::detail::task_log_parcel_sent(p.parcel_id().get_msb(), p.parcel_id().get_lsb());
+             }
+ #endif
+ 
