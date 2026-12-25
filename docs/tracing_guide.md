@@ -171,7 +171,7 @@ $EVAHPX/scripts/install-hpx.sh --mpi-prefix $HOME/evahpx_mpi --prefix $HOME/evah
 $EVAHPX/scripts/evahpx-run --tasks --mpi $HOME/evahpx_mpi --hpx $HOME/evahpx_hpx_tasks --out $HOME/runs/my_run -- mpirun ...
 ```
 
-The run directory then also holds `tasks.tasks.loc<N>.bin` (the task log of locality N, [format](task_log_format.md)) and `tasks.csv` ([format](task_file_format.md)). Open `run.csv` as usual: the viewer finds `tasks.csv` in the same folder and shows it under *Threads*. Use this HPX only when you want to look at the threads. Its task hooks cost a little even when the log is off, and a program with many small tasks writes large files (`HPX_TASK_LOG_SAMPLE=N` records only every N-th task).
+The run directory then also holds `tasks.tasks.loc<N>.bin` (the task log of locality N, [format](task_log_format.md)) and `tasks.csv` ([format](task_file_format.md)). Open `run.csv` as usual: the viewer finds `tasks.csv` in the same folder and shows it under *Threads*. Use this HPX only when you want to look at the threads. In a test with 1000 broadcasts on 48 localities the median time did not change with the task log on, but about 2 % of the broadcasts took more than 1 ms instead of about 0.1 ms, so do not use such a run to look for rare slow operations. A program with many small tasks writes large files (`HPX_TASK_LOG_SAMPLE=N` records only every N-th task).
 
 ### Without evahpx-run
 
