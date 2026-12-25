@@ -1096,7 +1096,7 @@ ApplicationWindow {
         contentItem: Label {
             wrapMode: Text.WordWrap
             textFormat: Text.StyledText
-            text: "<b>EvaHPX</b> 0.1.0<br>HPX parcels and MPI messages on one timeline.<br><br>"
+            text: "<b>EvaHPX</b> " + Qt.application.version + "<br>HPX parcels and MPI messages on one timeline.<br><br>"
                 + "Reads a run file (CSV, format 1) made by <i>evahpx-merge</i>. Times are microseconds on the clock of the first node, -1 = unknown. "
                 + "Green: MPI send, red: MPI receive, blue frame: MPI, striped: the send request is still open, grey: waiting for data.<br><br>"
                 + "BSD-3-Clause. Uses Qt 6 (LGPL, dynamically linked)."

@@ -41,6 +41,9 @@ collectives, grey bursts, the white one is the group you look at.
 | *By message* | One row per message (`L4 > L0 246 B get`): the whole life of every message below each other. |
 | *Tree* | A collective as a tree of localities (a star if it is flat): for a broadcast or scatter the data moves down, for a reduce or gather up (with many localities the tree shrinks and shows the times of an edge when you hover it): white arrows carry the data from the parent, orange arrows are the requests to the parent, the numbers are the time of each hop. |
 | *3D tree* | The tree with the nodes of the cluster, in 3D: see below. |
+| *Matrix* | Who sent to whom in this group: one row per sender, one column per receiver. With task data, green cells on the diagonal are values handed from one task to another inside a locality. Click a green cell to see the worker threads. |
+| *Threads* | One row per worker thread with the tasks that ran on it. Needs task data: see below. |
+| *Threads busy*, *Per thread* | Only in *By locality* and with task data: a strip on top of every lane shows when its worker threads were busy, *Per thread* shows one row per thread, so that a message can be followed to the task that sent it. |
 | *Critical path* | Switches the summary to the critical path and marks it in gold in the views (on/off). |
 | *Arrows* | All, only *Data* (the large messages) or only *Requests*. |
 | *Reset zoom* | Mouse wheel zooms, dragging moves; this resets. |
@@ -81,6 +84,31 @@ and received, when its data arrived, and its parent and children. Scroll out, cl
 <p align="center"><img src="../screenshots/3d_tree_focus_on_locality.png" alt="3D tree: one locality" width="800"></p>
 
 The 3D view is loaded when you first open it. It needs Qt Quick 3D and a graphics driver that supports it; if that is missing, the other views work as usual.
+
+### The worker threads (*Threads*)
+
+The view needs task data, recorded with `evahpx-run --tasks` and an HPX built with `install-hpx.sh --with-task-trace` (see the
+[tracing guide](../docs/tracing_guide.md#worker-threads-optional)). The viewer finds `tasks.csv` in the folder of `run.csv`. Without it the view shows a note, and
+everything else works as usual.
+
+One row is one worker thread, a bar is a task, its colour is the name of the task. Empty means that the thread was idle. The strip on top shows how many threads
+are busy. Mouse wheel zooms, dragging moves. Click a task to see its parent (cyan) and its children (yellow).
+
+| Button | What it does |
+|---|---|
+| *Findings* | Opens the panel on the right (on/off) |
+| *HPX internals* | Also shows the tasks that belong to HPX itself |
+| *Critical chain* | Marks the chain of tasks that decided how long the run took, and whether a task on it waited because it was not made yet or because it was in the queue |
+
+The panel has these tabs. The chips below them pick what they are about: the whole run, a phase or the visible part.
+
+| Tab | What you see |
+|---|---|
+| *Findings* | What costs time: idle phases, ready tasks while threads are idle, waves, very small tasks. Click a finding to see the place and the details |
+| *Names* | All task names with number, total time, median, waiting time and pauses. Click a name for its histogram |
+| *Load* | Whether all threads do the same amount of work: see below |
+| *Memory* | Only for programs that write a `tilemap.txt` next to the task file: how many tasks find their data in the memory of their own NUMA domain |
+| *Task* | One task: when it was made, how long it waited, ran and was paused |
 
 ### Work per thread (the *Load* tab of the thread view)
 
