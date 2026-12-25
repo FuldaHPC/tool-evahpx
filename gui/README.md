@@ -82,6 +82,17 @@ and received, when its data arrived, and its parent and children. Scroll out, cl
 
 The 3D view is loaded when you first open it. It needs Qt Quick 3D and a graphics driver that supports it; if that is missing, the other views work as usual.
 
+### Work per thread (the *Load* tab of the thread view)
+
+For a run with task data (`--tasks`), the panel of the thread view has a *Load* tab that answers one question: **does every thread do the same amount of work?**
+It shows one sentence ("Some groups of threads work much harder than others: threads 56–63 does 2.0× the work of threads 0–7", or "All threads work about the same"),
+how much sooner the work could finish if everybody did the average, and one box per group of threads with one square per thread: the greener, the more it worked
+(orange frame: the busiest). Hover a square for its numbers. *Threads per group* sets the group size (the default is 8 when it fits: the threads of a NUMA domain are usually
+numbered one after the other). The chips above pick what is counted: the whole run, a phase, the visible part, or, when the tasks are named `mode_kernel`, one *mode_* stretch.
+Only tasks of the program count, not HPX itself and not `hpx_main`.
+
+<p align="center"><img src="../screenshots/cholesky_load_owner.png" alt="Load tab, owner placement" width="800"></p>
+
 ### Colours
 
 | | |

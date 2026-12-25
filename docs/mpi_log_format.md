@@ -1,9 +1,13 @@
 # EvaHPX MPI log format, version 1
 
 The measuring MPI (branch `eduhpx_mpi_data` of EduMPI) writes one binary file per rank:
-`$EDUHPX_MPI_LOG_DIR/eduhpx.mpi.<rank>.bin` (the current directory if the variable is not set). The file is written when
+`$EVAHPX_MPI_LOG_DIR/evahpx.mpi.<rank>.bin` (the current directory if the variable is not set). The file is written when
 event segments are full and at `MPI_Finalize` (also at normal process exit if the program never reaches `MPI_Finalize`). All numbers
-are **little endian**. All times are **wall clock (`CLOCK_REALTIME`) in nanoseconds since 1970-01-01 UTC, not rounded**; `0` means "not set".
+are **little endian**.
+
+> The measuring MPI of the first release (tarball `evahpx_mpi_data-5.0.11rc1-evahpx1`) still writes the old names: `eduhpx.mpi.<rank>.bin`, read from `$EDUHPX_MPI_LOG_DIR`, with the magics `EDUHPXM1` and `EDUHPXT1`. The format is the same, and `evahpx-merge` reads both. `evahpx-run` sets both variables.
+>
+> The log of `EduMPI_measurement` (`edumpi.<rank>.bin`, magic `EDUMPIT1`, 128 byte records) is read by `evahpx-merge` as well. All times are **wall clock (`CLOCK_REALTIME`) in nanoseconds since 1970-01-01 UTC, not rounded**; `0` means "not set".
 The clocks of different nodes are not synchronised; the merge corrects them with measured offsets.
 
 ## Layout
@@ -18,7 +22,7 @@ trailer  16 + nf * 32 + nc * 64 bytes   (n = (trailer_offset - 64) / 64)
 
 | offset | size | field |
 |---|---|---|
-| 0 | 8 | magic `EDUHPXM1` |
+| 0 | 8 | magic `EVAHPXM1` |
 | 8 | 4 | format version = 1 |
 | 12 | 4 | record size = 64 |
 | 16 | 4 | `rank` (rank in `MPI_COMM_WORLD`, i32) |
@@ -48,7 +52,7 @@ One record per MPI call (all wrapped calls are recorded) in the order the segmen
 ### Trailer
 
 ```
-8   magic "EDUHPXT1"
+8   magic "EVAHPXT1"
 4   nf   number of function names
 4   nc   number of communicator labels
 nf * 32   function names, zero padded
@@ -63,10 +67,10 @@ nc * 64   communicator labels, zero padded ("MPI_COMM_WORLD", "MPI COMM 3 DUP FR
 - Not exported (kept only in the database version): late-sender/late-receiver times, algorithm, send mode, BTL/protocol, the
   partner bit mask of collectives, data type and operation names.
 - Hooks always on, for the UCX and the ob1 PML: receive post and arrival time, real source of `MPI_ANY_SOURCE`, completion time of a
-  send that is still in flight when `MPI_Isend` returns (`EDUHPX_MPI_SEND_COMPLETION=0` turns the send hook off).
+  send that is still in flight when `MPI_Isend` returns (`EVAHPX_MPI_SEND_COMPLETION=0` turns the send hook off).
 - Memory: a segment of 2048 events stays in memory while it holds an entry that is not complete (call not returned, request not
   completed). Everything else is written when the next segment is started.
 
 ## Reading
 
-`tools/eduhpx_dump.py <file>` (Python 3, standard library only) prints the header and the records as CSV.
+`tools/evahpx_dump.py <file>` (Python 3, standard library only) prints the header and the records as CSV.
