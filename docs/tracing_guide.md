@@ -5,7 +5,7 @@ This guide takes you from nothing to a trace of your own HPX program: you instal
 ```
 your HPX program ──► HPX with the parcel log ──► measuring MPI (Open MPI + EduMPI hooks) ──► network
         │                      │                              │
-        └── parcels.loc<N>.csv ┘                              └── eduhpx.mpi.<N>.bin
+        └── parcels.loc<N>.csv ┘                              └── evahpx.mpi.<N>.bin
                           evahpx-merge  ──►  run.csv  ──►  EvaHPX viewer
 ```
 
@@ -110,6 +110,7 @@ The part after `--` is **your normal command**; `evahpx-run` only adds, after `m
 | `--out DIR` | where the logs and `run.csv` go (default: `evahpx_run_<date>`) |
 | `--name NAME` | the name shown in the viewer (default: the name of `DIR`) |
 | `--no-clock`, `--clock-file F` | skip the measurement of the clock differences between nodes, or reuse an earlier one of the same job |
+| `--tasks` | also record what the worker threads do and write `tasks.csv` (see [below](#worker-threads-optional)) |
 | `--only-collectives` | leave start-up and shutdown traffic out of `run.csv` (small files for examples) |
 
 ### In a Slurm job
@@ -155,11 +156,22 @@ In `--out`:
 | file | what |
 |---|---|
 | `parcels.loc<N>.csv` | the parcel log of locality N (HPX) |
-| `eduhpx.mpi.<N>.bin` | the MPI log of rank N (measuring MPI), format in [mpi_log_format.md](mpi_log_format.md) |
+| `evahpx.mpi.<N>.bin` | the MPI log of rank N (measuring MPI), format in [mpi_log_format.md](mpi_log_format.md) |
 | `clock_offsets.csv` | the clock differences between the nodes (several nodes only) |
 | `run.csv` | the merged result: **this is the file you open** ([format](run_file_format.md)) |
 
 It also holds the intermediate files of the merge. The logs are small, about 1 MB per rank and second of traffic. `HPX_PARCEL_LOG_MAX_MB` (default 2048) caps the log of one process.
+
+### Worker threads (optional)
+
+EvaHPX can also show what the worker threads of every locality did: which task ran where and when, which task created it, and where the threads were idle. This needs an HPX with the task log:
+
+```
+$EVAHPX/scripts/install-hpx.sh --mpi-prefix $HOME/evahpx_mpi --prefix $HOME/evahpx_hpx_tasks --with-task-trace
+$EVAHPX/scripts/evahpx-run --tasks --mpi $HOME/evahpx_mpi --hpx $HOME/evahpx_hpx_tasks --out $HOME/runs/my_run -- mpirun ...
+```
+
+The run directory then also holds `tasks.tasks.loc<N>.bin` (the task log of locality N, [format](task_log_format.md)) and `tasks.csv` ([format](task_file_format.md)). Open `run.csv` as usual: the viewer finds `tasks.csv` in the same folder and shows it under *Threads*. Use this HPX only when you want to look at the threads. In a test with 1000 broadcasts on 48 localities the median time did not change with the task log on, but about 2 % of the broadcasts took more than 1 ms instead of about 0.1 ms, so do not use such a run to look for rare slow operations. A program with many small tasks writes large files (`HPX_TASK_LOG_SAMPLE=N` records only every N-th task).
 
 ### Without evahpx-run
 
@@ -169,7 +181,7 @@ If you start your program some other way, set what `evahpx-run` sets and merge b
 export PATH=$HOME/evahpx_mpi/bin:$PATH
 export LD_LIBRARY_PATH=$HOME/evahpx_mpi/lib:$HOME/evahpx_hpx/lib64:$LD_LIBRARY_PATH
 export HPX_PARCEL_LOG=$OUT/parcels          # process N writes $OUT/parcels.loc<N>.csv
-export EDUHPX_MPI_LOG_DIR=$OUT              # rank N writes $OUT/eduhpx.mpi.<N>.bin
+export EVAHPX_MPI_LOG_DIR=$OUT              # rank N writes $OUT/evahpx.mpi.<N>.bin (the first release of the measuring MPI: EDUHPX_MPI_LOG_DIR and eduhpx.mpi.<N>.bin)
 # ... start your program, with the variables forwarded to all nodes ...
 python3 $EVAHPX/scripts/evahpx-merge $OUT -o $OUT/run.csv --run my_run
 ```
@@ -192,7 +204,7 @@ Measuring is not free: the measuring MPI and the parcel log slow the program dow
 
 | what you see | what to check |
 |---|---|
-| `evahpx-merge`: *no eduhpx.mpi.\<rank\>.bin files* | The program did not run with the measuring MPI. `ldd ./my_app \| grep libmpi` must point into `$HOME/evahpx_mpi/lib`; rebuild the program against this HPX, and check that `LD_LIBRARY_PATH` reaches all nodes (`evahpx-run` forwards it with `-x`). |
+| `evahpx-merge`: *no evahpx.mpi.\<rank\>.bin files* | The program did not run with the measuring MPI. `ldd ./my_app \| grep libmpi` must point into `$HOME/evahpx_mpi/lib`; rebuild the program against this HPX, and check that `LD_LIBRARY_PATH` reaches all nodes (`evahpx-run` forwards it with `-x`). |
 | No `parcels.loc<N>.csv` | The program does not use the patched HPX (rebuilt against `--prefix` of `install-hpx.sh`?), or `HPX_PARCEL_LOG` did not reach the processes. |
 | Many parcels *without MPI message* (dashed in the trees) | A few are normal (the viewer counts the parcels it could not match). Many mean the parcels did not go over MPI: check `--hpx:ini=hpx.parcel.mpi.enable=1` and `hpx.parcel.tcp.enable=0`. |
 | `mpirun: command not found` in `evahpx-run` | Give `--mpi PREFIX` (the measuring MPI) or load your MPI first. |

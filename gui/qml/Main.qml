@@ -19,7 +19,7 @@ ApplicationWindow {
     visible: true
     width: 1280
     height: 860
-    title: run.loaded ? "EvaHPX - " + run.name : "EvaHPX"
+    title: run.loaded ? "EvaHPX - " + run.name : tasks.loaded ? "EvaHPX - " + tasks.name : "EvaHPX"
     color: "#4d4d4d"
     minimumWidth: 900
     minimumHeight: 660
@@ -28,8 +28,8 @@ ApplicationWindow {
     menuBar: MenuBar {
         Menu {
             title: "File"
-            MenuItem { text: "Open run file..."; onTriggered: fileDialog.open() }
-            MenuItem { text: "Start page"; enabled: run.loaded; onTriggered: run.unload() }
+            MenuItem { text: "Open run or task file..."; onTriggered: fileDialog.open() }
+            MenuItem { text: "Start page"; enabled: run.loaded || tasks.loaded; onTriggered: { run.unload(); tasks.unload(); } }
             MenuItem { text: "Examples..."; onTriggered: examplesDialog.open() }
             MenuSeparator { }
             MenuItem { text: "Quit"; onTriggered: Qt.quit() }
@@ -69,11 +69,28 @@ ApplicationWindow {
     property int runParcels: 0
     property int skipped: 0         // parcels without MPI data (not shown)
     property int hoverIndex: -1
-    property string viewMode: "locality"   // locality | message | tree | tree3d
+    property string viewMode: "locality"   // locality | message | tree | tree3d | threads
+    property bool showCpu: true          // under every locality: how busy its worker threads were (needs the task data of the run)
+    readonly property int stripH: tasks.loaded && showCpu && viewMode === "locality" ? 12 : 0
+    onStripHChanged: lanes.requestPaint()
+    property bool perThread: false       // the threads of every locality as rows of their own, instead of one strip
+    onPerThreadChanged: { tasks.showBackground = perThread; lanes.requestPaint(); }
+    readonly property int threadRowH: 9
+    function stripOf(loc) {              // the height under a locality for its threads
+        if (stripH === 0)
+            return 0;
+        return perThread && tasks.hasLocality(loc) ? tasks.rowsOf(loc).length * threadRowH + 6 : stripH;
+    }
+    function taskColor(idx) {
+        const n = tasks.names[idx];
+        return n === "<unnamed task>" ? "#707070" : n === "background_work" ? "#5a5a5a" : Qt.hsla((idx * 0.381966) % 1, 0.6, 0.55, 1);
+    }
+    readonly property bool threads: viewMode === "threads"      // what the worker threads did (the task data of the run, if there is any)
     readonly property bool treeView: viewMode === "tree" || viewMode === "tree3d"   // the trees need no time breakdown and no colour legend of the lanes
     property var laneInfo: []
     property var laneMsgs: []
     property int laneHover: -1
+    property var threadHover: ({})      // the task under the mouse in a thread row of the lanes (name, times, row)
     property real emptyCall: 244         // size of a call without a value (the smallest call of the run)
     property real emptyAnswer: 154       // size of an answer without a value (the smallest answer of the run)
     property real scrollY: 0            // vertical scrolling of the locality and message views
@@ -271,7 +288,51 @@ ApplicationWindow {
 
     // open a run file (a URL; also called from the command line and by drag and drop)
     function openFile(url) {
-        run.load(url);
+        // one run: the file of the parcels and MPI (run.csv) and, if there is one in the same folder, the file of the
+        // worker threads (tasks.csv). Either of the two can be opened, the other one is found.
+        const other = tasks.companion(url);
+        const isTasks = tasks.isTaskFile(url);
+        const runUrl = isTasks ? other : url;
+        const tasksUrl = isTasks ? url : other;
+        run.unload();
+        tasks.unload();
+        viewMode = "locality";
+        if (runUrl.toString() !== "")
+            run.load(runUrl);
+        if (tasksUrl.toString() !== "")
+            tasks.load(tasksUrl);
+        if (runUrl.toString() === "")
+            viewMode = "threads";               // only task data: nothing else to show
+    }
+    // for the tests: the switches of the thread view
+    // for the tests: the panel of the thread view: mode, the name to mark (its text), the task to show, what the histogram shows
+    function setPanel(mode, name, task, hist) {
+        threadView.panelMode = mode;
+        if (name !== "")
+            threadView.hiName = tasks.names.indexOf(name);
+        if (task !== "")
+            threadView.select(task);
+        if (hist !== "")
+            threadView.histKind = hist;
+    }
+    function setLoadGroup(g) { threadView.loadGroup = g; }     // for the tests: threads per group on the load and memory pages
+    function setFindingsScope(kind, idx, open) { threadView.setScope(kind, idx); threadView.openFinding = open; }     // for the tests: what the findings are about
+    function setThreadOptions(chain, internal, perThread) {
+        threadView.showChain = chain;
+        threadView.showInternal = internal;
+        hpxWindow.perThread = perThread;
+    }
+    // for the tests: the part of the task view that is shown, in milliseconds after the start of the run
+    function showThreadWindow(fromMs, toMs) {
+        threadView.viewA = tasks.tmin + fromMs * 1000;
+        threadView.viewB = tasks.tmin + toMs * 1000;
+    }
+    // for the tests: the findings of the task view as JSON (evahpx with EVAHPX_FINDINGS=1 prints them)
+    function findingsReport() {
+        const ph = tasks.phases(), out = {phases: ph, whole: tasks.findings(), byPhase: []};
+        for (const p of ph)
+            out.byPhase.push({from: p.from, to: p.to, findings: tasks.findingsIn(p.from, p.to)});
+        return JSON.stringify(out, null, 1);
     }
     // for the tests: the critical path of every group as JSON (evahpx with EVAHPX_PATH_REPORT=1 prints it)
     function pathReport() {
@@ -297,6 +358,7 @@ ApplicationWindow {
     }
     function showStartPage() {          // also used by the headless preview
         run.unload();
+        tasks.unload();
     }
     // for the headless preview (evahpx --render): show a group / a view
     function showGroup(kind, k) {
@@ -351,7 +413,7 @@ ApplicationWindow {
             // otherwise the start of the send call (the receive cannot complete earlier)
             const rd = m.mpi_irecv_us !== undefined ? m.mpi_irecv_us : 0;
             const rs = Math.min(rd > 0 ? Math.max(t1 - rd, t0s) : t0s, t1);
-            const row = {src: m.src, dst: m.dst, size: m.size, tc: tc, t0s: t0s, t0: t0, t1: t1, tr: tr, td: td, ts: ts, rq: rq, rs: rs,
+            const row = {id: m.id, src: m.src, dst: m.dst, size: m.size, tc: tc, t0s: t0s, t0: t0, t1: t1, tr: tr, td: td, ts: ts, rq: rq, rs: rs,
                          action: m.action || "", chunk: chunk, exact: tdone >= 0, tw: -1};
             const kind = m.group_kind !== undefined ? m.group_kind : "burst";
             const idx = m.group !== undefined ? m.group : 1;
@@ -1001,6 +1063,10 @@ ApplicationWindow {
             + (r.action ? "   [" + r.action.split("<")[0] + "]" : "");
     }
 
+    TaskFile {
+        id: tasks
+    }
+
     RunFile {
         id: run
         onChanged: {
@@ -1015,9 +1081,9 @@ ApplicationWindow {
 
     FileDialog {
         id: fileDialog
-        title: "Open a run file"
-        nameFilters: ["EvaHPX run file (*.csv)", "All files (*)"]
-        onAccepted: run.load(selectedFile)
+        title: "Open a run file or a task file"
+        nameFilters: ["EvaHPX run or task file (*.csv)", "All files (*)"]
+        onAccepted: hpxWindow.openFile(selectedFile)
     }
 
     Dialog {
@@ -1053,20 +1119,25 @@ ApplicationWindow {
             Layout.fillWidth: true
             spacing: 10
             Button {
-                text: "Open run..."
+                text: "Open file..."
+                visible: run.loaded || tasks.loaded     // the start page has its own button
                 onClicked: fileDialog.open()
             }
             Button {
                 text: "Start page"
-                visible: run.loaded
-                onClicked: run.unload()
+                visible: run.loaded || tasks.loaded
+                onClicked: { run.unload(); tasks.unload(); }
             }
             Label {
                 Layout.fillWidth: true
-                color: run.error !== "" ? "#ff8a80" : "white"
+                color: run.error !== "" || tasks.error !== "" ? "#ff8a80" : "white"
                 elide: Text.ElideRight
                 text: run.error !== "" ? run.error
+                    : tasks.error !== "" ? tasks.error
+                    : !run.loaded && tasks.loaded ? "Tasks " + tasks.name + " - " + tasks.taskCount + " tasks in " + tasks.sliceCount + " slices on "
+                                     + tasks.rowLabels.length + " worker threads"
                     : run.loaded ? "Run " + run.name + " - " + hpxWindow.groups.length + " groups, " + run.messages.length + " parcels"
+                                   + (tasks.loaded ? ", " + tasks.taskCount + " tasks on " + tasks.rowLabels.length + " worker threads" : "")
                                    + (hpxWindow.skipped > 0 ? " (" + hpxWindow.skipped + " without MPI data are not shown)" : "")
                     : ""
             }
@@ -1075,7 +1146,7 @@ ApplicationWindow {
         // choose the group
         RowLayout {
             Layout.fillWidth: true
-            visible: run.loaded && hpxWindow.groups.length > 0
+            visible: run.loaded && hpxWindow.groups.length > 0 && !hpxWindow.threads
             spacing: 10
             Button { text: "<"; enabled: hpxWindow.current > 0; onClicked: hpxWindow.select(hpxWindow.current - 1) }
             Label {
@@ -1110,7 +1181,7 @@ ApplicationWindow {
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: hpxWindow.treeView ? (hpxWindow.showPath ? 68 : 40) : (hpxWindow.showPath ? 150 : 124)
-            visible: run.loaded && hpxWindow.groups.length > 0
+            visible: run.loaded && hpxWindow.groups.length > 0 && !hpxWindow.threads
             color: "#3a3a3a"
             border.color: "#2b2b2b"
             radius: 3
@@ -1249,7 +1320,7 @@ ApplicationWindow {
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 60
-            visible: run.loaded && hpxWindow.groups.length > 0
+            visible: run.loaded && hpxWindow.groups.length > 0 && !hpxWindow.threads
             color: "#2b2b2b"
             border.color: "#222222"
 
@@ -1301,16 +1372,20 @@ ApplicationWindow {
         // choose the view
         RowLayout {
             Layout.fillWidth: true
-            visible: run.loaded && hpxWindow.groups.length > 0
+            visible: (run.loaded && (hpxWindow.groups.length > 0 || tasks.loaded)) || (!run.loaded && tasks.loaded)
             spacing: 4
-            Button { text: "By locality"; checkable: true; checked: hpxWindow.viewMode === "locality"; onClicked: { hpxWindow.viewMode = "locality"; lanes.requestPaint(); } }
-            Button { text: "By message"; checkable: true; checked: hpxWindow.viewMode === "message"; onClicked: { hpxWindow.viewMode = "message"; waterfall.requestPaint(); } }
+            Button { text: "By locality"; visible: hpxWindow.groups.length > 0; checkable: true; checked: hpxWindow.viewMode === "locality"; onClicked: { hpxWindow.viewMode = "locality"; lanes.requestPaint(); } }
+            Button { text: "By message"; visible: hpxWindow.groups.length > 0; checkable: true; checked: hpxWindow.viewMode === "message"; onClicked: { hpxWindow.viewMode = "message"; waterfall.requestPaint(); } }
             Button { text: "Tree"; visible: hpxWindow.hasTree; checkable: true; checked: hpxWindow.viewMode === "tree"; onClicked: { hpxWindow.viewMode = "tree"; tree.requestPaint(); } }
             Button { text: "3D tree"; visible: hpxWindow.hasTree; checkable: true; checked: hpxWindow.viewMode === "tree3d"; onClicked: hpxWindow.viewMode = "tree3d" }
-            Button { text: "Reset zoom"; onClicked: hpxWindow.select(hpxWindow.current) }
+            Button { text: "Matrix"; visible: hpxWindow.groups.length > 0 || tasks.loaded; checkable: true; checked: hpxWindow.viewMode === "matrix"; onClicked: hpxWindow.viewMode = "matrix" }
+            Button { text: "Threads"; checkable: true; checked: hpxWindow.threads; onClicked: hpxWindow.viewMode = "threads" }
+            Button { text: "Threads busy"; visible: tasks.loaded && hpxWindow.viewMode === "locality"; checkable: true; checked: hpxWindow.showCpu; onClicked: hpxWindow.showCpu = checked }
+            Button { text: "Per thread"; visible: tasks.loaded && hpxWindow.viewMode === "locality" && hpxWindow.showCpu; checkable: true; checked: hpxWindow.perThread; onClicked: hpxWindow.perThread = checked }
+            Button { text: "Reset zoom"; visible: !hpxWindow.threads && hpxWindow.groups.length > 0; onClicked: hpxWindow.select(hpxWindow.current) }
             Button {
                 text: "Critical path"
-                visible: hpxWindow.hasTree
+                visible: hpxWindow.hasTree && !hpxWindow.threads
                 checkable: true
                 checked: hpxWindow.criticalOn
                 onToggled: { hpxWindow.criticalOn = checked; lanes.requestPaint(); waterfall.requestPaint(); tree.requestPaint(); }
@@ -1330,9 +1405,20 @@ ApplicationWindow {
             Item { Layout.fillWidth: true }
         }
 
+        // what the worker threads did (the task data of the run)
+        ThreadView {
+            id: threadView
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: hpxWindow.threads && (run.loaded || tasks.loaded)
+            file: tasks
+            win: hpxWindow
+        }
+
         Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
+            visible: !hpxWindow.threads && (run.loaded || !tasks.loaded || hpxWindow.viewMode === "matrix")     // also the dark panel of the start page; hidden in the thread view
             color: "#2b2b2b"
             border.color: "#222222"
             clip: true
@@ -1356,17 +1442,20 @@ ApplicationWindow {
                 }
                 function layout() {
                     const ls = hpxWindow.laneInfo;
-                    let sum = 0;
-                    for (const l of ls)
+                    let sum = 0, pads = 0;
+                    for (const l of ls) {
                         sum += l.tracks;
-                    const avail = height - topMargin - 6 - ls.length * lanePad;
+                        l.strip = hpxWindow.stripOf(l.loc);
+                        pads += lanePad + l.strip;
+                    }
+                    const avail = height - topMargin - 6 - pads;
                     trackH = Math.max(9, Math.min(20, avail / Math.max(sum, 1)));
-                    hpxWindow.contentH = topMargin + 6 + sum * trackH + ls.length * lanePad;
+                    hpxWindow.contentH = topMargin + 6 + sum * trackH + pads;
                     hpxWindow.scrollY = Math.max(0, Math.min(hpxWindow.scrollY, Math.max(hpxWindow.contentH - height, 0)));
                     let y = topMargin - hpxWindow.scrollY;
                     for (const l of ls) {
                         l.y0 = y;
-                        l.h = l.tracks * trackH + lanePad;
+                        l.h = l.tracks * trackH + lanePad + l.strip;
                         y += l.h;
                     }
                 }
@@ -1378,7 +1467,15 @@ ApplicationWindow {
                 }
                 function yOf(piece) {
                     const l = laneOf(piece.loc);
-                    return l ? l.y0 + lanePad / 2 + piece.track * trackH + trackH / 2 : 0;
+                    return l ? l.y0 + l.strip + lanePad / 2 + piece.track * trackH + trackH / 2 : 0;
+                }
+                // the row of a worker thread under its locality (-1: not known, or the threads are not shown)
+                function threadY(loc, row) {
+                    const l = laneOf(loc);
+                    if (!l || row < 0 || !hpxWindow.perThread || hpxWindow.stripH === 0)
+                        return -1;
+                    const k = tasks.rowsOf(loc).indexOf(row);
+                    return k < 0 ? -1 : l.y0 + 3 + k * hpxWindow.threadRowH + hpxWindow.threadRowH / 2;
                 }
                 // the arrow starts at the end of the MPI send call, but never after the end of the receive
                 // (big messages arrive while the sender is still in the call)
@@ -1425,6 +1522,42 @@ ApplicationWindow {
                         ctx.fillRect(0, l.y0, width, l.h);
                         ctx.fillStyle = "#dddddd";
                         ctx.fillText("L#" + l.loc, 10, l.y0 + Math.min(l.h, 30) / 2 + 4);
+                        if (hpxWindow.stripH > 0 && hpxWindow.perThread && tasks.hasLocality(l.loc)) {     // one row per worker thread
+                            const rowsOfLoc = tasks.rowsOf(l.loc);
+                            const upp = (hpxWindow.viewEnd - hpxWindow.viewStart) / (width - leftMargin - rightMargin);
+                            ctx.font = "9px sans-serif";
+                            for (let k = 0; k < rowsOfLoc.length; ++k) {
+                                const y = l.y0 + 3 + k * hpxWindow.threadRowH;
+                                ctx.fillStyle = "#1c1c1c";
+                                ctx.fillRect(leftMargin, y, width - leftMargin - rightMargin, hpxWindow.threadRowH - 1);
+                                const sp = tasks.spans(rowsOfLoc[k], hpxWindow.viewStart, hpxWindow.viewEnd, upp);
+                                for (let q = 0; q < sp.length; q += 6) {
+                                    ctx.globalAlpha = sp[q + 3] > 1 ? 0.3 + 0.7 * sp[q + 4] : 1;
+                                    ctx.fillStyle = hpxWindow.taskColor(sp[q + 2]);
+                                    const xa = Math.max(leftMargin, xOf(sp[q])), xb = Math.min(width - rightMargin, xOf(sp[q + 1]));
+                                    if (xb > xa || xb >= leftMargin)
+                                        ctx.fillRect(xa, y, Math.max(1, xb - xa), hpxWindow.threadRowH - 1);
+                                }
+                                ctx.globalAlpha = 1;
+                                ctx.fillStyle = "#888888";
+                                ctx.textAlign = "right";
+                                ctx.fillText(tasks.rowLabels[rowsOfLoc[k]].split(" ")[1], leftMargin - 4, y + hpxWindow.threadRowH - 1.5);
+                            }
+                            ctx.textAlign = "left";
+                            ctx.font = "12px sans-serif";
+                        } else if (hpxWindow.stripH > 0) {          // the share of the worker threads of this locality that run a task
+                            const nb = Math.max(1, Math.floor((width - leftMargin - rightMargin) / 3));
+                            const u = tasks.utilization(l.loc, hpxWindow.viewStart, hpxWindow.viewEnd, nb);
+                            const bw = (width - leftMargin - rightMargin) / nb;
+                            ctx.fillStyle = "#1c1c1c";
+                            ctx.fillRect(leftMargin, l.y0 + 2, width - leftMargin - rightMargin, hpxWindow.stripH - 4);
+                            for (let k = 0; k < u.length; ++k) {
+                                if (u[k] <= 0.005)
+                                    continue;
+                                ctx.fillStyle = Qt.rgba(0.2, 0.75, 0.55, 0.25 + 0.75 * u[k]);
+                                ctx.fillRect(leftMargin + k * bw, l.y0 + 2, Math.ceil(bw), hpxWindow.stripH - 4);
+                            }
+                        }
                     });
 
                     // time axis, 0 = start of this group
@@ -1513,6 +1646,41 @@ ApplicationWindow {
                         ctx.strokeRect(xOf(m.pre.a), yOf(m.pre) - bh / 2, Math.max(xOf(m.pre.b) - xOf(m.pre.a), 2), bh);
                         ctx.strokeRect(xOf(m.rcv.a), yOf(m.rcv) - bh / 2, Math.max(xOf(m.rcv.b) - xOf(m.rcv.a), 3), bh);
                     }
+                    // with the threads shown: what is handed over inside a locality, from one worker thread to another (teal: a value that
+                    // was set on one thread woke a task that went on on the other; grey: a task made by a task of the other thread)
+                    if (hpxWindow.perThread && hpxWindow.stripH > 0 && tasks.loaded) {
+                        const hl = tasks.handoverLines(hpxWindow.viewStart, hpxWindow.viewEnd, 1500);
+                        ctx.lineWidth = 1.2;
+                        for (let k = 0; k + 5 < hl.length; k += 6) {
+                            const y0 = threadY(hl[k], hl[k + 1]), y1 = threadY(hl[k], hl[k + 2]);
+                            if (y0 < 0 || y1 < 0 || hl[k + 4] - hl[k + 3] > 0.5 * (hpxWindow.viewEnd - hpxWindow.viewStart))
+                                continue;                    // a hand-over that took longer than half of the window would only draw a long line
+                            const color = hl[k + 5] === 1 ? "#26c6da" : "rgba(210,210,210,0.55)";
+                            ctx.strokeStyle = color; ctx.fillStyle = color;
+                            ctx.beginPath(); ctx.moveTo(xOf(hl[k + 3]), y0); ctx.lineTo(xOf(hl[k + 4]), y1); ctx.stroke();
+                            ctx.beginPath(); ctx.arc(xOf(hl[k + 4]), y1, 2.2, 0, 2 * Math.PI); ctx.fill();
+                        }
+                    }
+                    // with the threads shown: the thread that sent a parcel is joined to the send of its locality (green), the thread that ran
+                    // the action of a parcel to the receive (red); the arrow between the localities stays the MPI message
+                    if (hpxWindow.perThread && hpxWindow.stripH > 0) {
+                        const join = (x, y0, y1, color) => {
+                            ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 1;
+                            ctx.beginPath(); ctx.moveTo(x + 0.5, y0); ctx.lineTo(x + 0.5, y1); ctx.stroke();
+                            ctx.beginPath(); ctx.arc(x + 0.5, y0, 2.4, 0, 2 * Math.PI); ctx.fill();
+                        };
+                        for (let i = 0; i < msgs.length; ++i) {
+                            const m = msgs[i], r = m.row;
+                            if (!r.id)
+                                continue;
+                            const ends = tasks.parcelRows(r.id);
+                            const ys = threadY(r.src, ends[0]), yr = threadY(r.dst, ends[1]);
+                            if (ys >= 0)
+                                join(xOf(r.tc >= 0 ? r.tc : r.t0s), ys, yOf(m.pre), "#66bb6a");
+                            if (yr >= 0)
+                                join(xOf(r.tr >= 0 ? r.tr : r.t1), yr, yOf(m.rcv), "#ef5350");
+                        }
+                    }
                     // the time axis stays on top while the lanes scroll under it
                     ctx.fillStyle = "#2b2b2b";
                     ctx.fillRect(0, 0, width, topMargin - 4);
@@ -1567,6 +1735,33 @@ ApplicationWindow {
                         if (pressed) {
                             const dt = (e.x - pressX) / (lanes.width - lanes.leftMargin - lanes.rightMargin) * (endAt - startAt);
                             hpxWindow.setView(startAt - dt, startAt - dt + (endAt - startAt));
+                            return;
+                        }
+                        // in a thread row (the threads are shown): the task under the mouse
+                        let found = null;
+                        if (hpxWindow.perThread && hpxWindow.stripH > 0 && tasks.loaded) {
+                            for (const l of hpxWindow.laneInfo) {
+                                const rows = tasks.rowsOf(l.loc);
+                                const k = Math.floor((e.y - l.y0 - 3) / hpxWindow.threadRowH);
+                                if (e.y >= l.y0 && k >= 0 && k < rows.length) {
+                                    const upp = (hpxWindow.viewEnd - hpxWindow.viewStart) / (lanes.width - lanes.leftMargin - lanes.rightMargin);
+                                    const sl = tasks.sliceAt(rows[k], lanes.tOf(e.x), 3 * upp);
+                                    if (sl.name !== undefined) {
+                                        sl.loc = l.loc;
+                                        sl.label = tasks.rowLabels[rows[k]].split(" ")[1];
+                                        sl.wake = tasks.wakeInto(rows[k], sl.t0);
+                                        found = sl;
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                        hpxWindow.threadHover = found ? found : ({});
+                        if (found) {
+                            if (hpxWindow.laneHover !== -1) {
+                                hpxWindow.laneHover = -1;
+                                lanes.requestPaint();
+                            }
                             return;
                         }
                         let best = -1, bestDist = 6;
@@ -1753,6 +1948,14 @@ ApplicationWindow {
                         }
                     }
                 }
+            }
+
+            // ---------------------------------------------------------------- view 5: who exchanged data with whom, between and inside localities
+            MatrixView {
+                anchors.fill: parent
+                visible: hpxWindow.viewMode === "matrix"
+                win: hpxWindow
+                file: tasks
             }
 
             // ---------------------------------------------------------------- view 4: the tree in 3D, with the nodes of the cluster
@@ -1982,7 +2185,7 @@ ApplicationWindow {
         // legend (wraps in a narrow window) and the details of what is under the mouse
         Flow {
             Layout.fillWidth: true
-            visible: run.loaded && !hpxWindow.treeView
+            visible: run.loaded && !hpxWindow.treeView && !hpxWindow.threads && hpxWindow.viewMode !== "matrix"
             spacing: 12
             Row { spacing: 5; Rectangle { width: 20; height: 10; color: hpxWindow.waitColor; anchors.verticalCenter: parent.verticalCenter } Label { color: "white"; text: "waits for data" } }
             Row { spacing: 5; Rectangle { width: 20; height: 10; color: hpxWindow.preColor; anchors.verticalCenter: parent.verticalCenter } Label { color: "white"; text: "HPX prepares" } }
@@ -2007,16 +2210,33 @@ ApplicationWindow {
             Row { spacing: 5; Rectangle { width: 2; height: 14; color: "white" } Label { color: "white"; text: "send noticed by HPX" } }
             Row { spacing: 5; visible: hpxWindow.viewMode === "locality"; Label { color: hpxWindow.recvColor; font.bold: true; text: "\u25C6" } Label { color: "white"; text: "HPX saw the header of a large message" } }
             Label { color: hpxWindow.mpiColor; font.bold: true; text: "→ data (blue frame = MPI)"; visible: hpxWindow.viewMode === "locality" }
+            Row { spacing: 5; visible: hpxWindow.stripH > 0; Rectangle { width: 20; height: 10; color: "#33bf8c"; anchors.verticalCenter: parent.verticalCenter } Label { color: "white"; text: hpxWindow.perThread ? "tasks on the worker threads of every locality (one row per thread, colour = name of the task)" : "worker threads busy (strip on top of every locality)" } }
+            Repeater {                         // the colours of the thread rows: the tasks with the most time
+                model: hpxWindow.stripH > 0 && hpxWindow.perThread ? tasks.topNames(6) : []
+                delegate: Row {
+                    required property var modelData
+                    spacing: 5
+                    Rectangle { width: 14; height: 10; radius: 2; color: hpxWindow.taskColor(modelData.index); anchors.verticalCenter: parent.verticalCenter }
+                    Label { color: "white"; text: modelData.name === "background_work" ? "polling (background work of an idle worker)" : modelData.name.length > 42 ? modelData.name.substring(0, 40) + "..." : modelData.name }
+                }
+            }
+            Row { spacing: 5; visible: hpxWindow.stripH > 0 && hpxWindow.perThread; Rectangle { width: 10; height: 10; radius: 5; color: "#66bb6a"; anchors.verticalCenter: parent.verticalCenter } Label { color: "white"; text: "thread that sent the parcel" } Rectangle { width: 10; height: 10; radius: 5; color: "#ef5350"; anchors.verticalCenter: parent.verticalCenter } Label { color: "white"; text: "thread that ran its action" } Rectangle { width: 14; height: 3; color: "#26c6da"; anchors.verticalCenter: parent.verticalCenter } Label { color: "white"; text: "a value set on one thread wakes a task on another (inside the locality)" } }
             Label { color: "#ffd600"; font.bold: true; text: "gold = critical path"; visible: hpxWindow.criticalOn && hpxWindow.hasTree }
         }
         Label {
             Layout.fillWidth: true
-            visible: run.loaded && hpxWindow.viewMode !== "tree3d"
+            visible: run.loaded && hpxWindow.viewMode !== "tree3d" && !hpxWindow.threads && hpxWindow.viewMode !== "matrix"
             color: "#dddddd"
             elide: Text.ElideRight
             text: {
                 if (hpxWindow.viewMode === "tree")
                     return hpxWindow.treeInfoText(hpxWindow.treeHover >= 0 ? hpxWindow.treeEdges[hpxWindow.treeHover] : null);
+                if (hpxWindow.viewMode === "locality" && hpxWindow.threadHover.name !== undefined) {
+                    const h = hpxWindow.threadHover;
+                    return "L#" + h.loc + " " + (h.label === "other" ? "(a thread that is no worker of HPX)" : h.label) + ": " + h.name + ", runs " + hpxWindow.fmtUs(h.t1 - h.t0)
+                        + ", ends: " + h.end + (h.created >= 0 ? ", waited " + hpxWindow.fmtUs(Math.max(0, h.t0 - h.created)) + " after it was created" : "")
+                        + (h.wake.from !== undefined ? ", woken by a value set on w" + h.wake.from + " (" + hpxWindow.fmtUs(h.t0 - h.wake.set) + " before it went on)" : "");
+                }
                 const lm = hpxWindow.laneHover >= 0 ? hpxWindow.laneMsgs[hpxWindow.laneHover] : undefined;
                 const r = hpxWindow.viewMode === "locality"
                     ? (lm ? lm.row : null)
@@ -2033,7 +2253,7 @@ ApplicationWindow {
         anchors.leftMargin: 20
         anchors.rightMargin: 20
         anchors.bottomMargin: 16
-        visible: !run.loaded
+        visible: !run.loaded && !tasks.loaded
         spacing: 12
         Image {
             Layout.alignment: Qt.AlignHCenter
@@ -2048,7 +2268,7 @@ ApplicationWindow {
             Layout.alignment: Qt.AlignHCenter
             spacing: 14
             Label { color: "#cccccc"; text: "Open a run file (.csv) or drop it here" }
-            Button { text: "Open run file..."; onClicked: fileDialog.open() }
+            Button { text: "Open file..."; onClicked: fileDialog.open() }
         }
         Rectangle {
             Layout.fillWidth: true

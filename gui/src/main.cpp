@@ -61,6 +61,34 @@ int render(QQuickWindow *window, QObject *root, const QString &dir, const QStrin
                 std::printf("SCROLL step %d scrollY=%f contentH=%f\n", i, root->property("scrollY").toDouble(), root->property("contentH").toDouble());
             }
         }
+        if (!qEnvironmentVariable("EVAHPX_THREAD_OPTS").isEmpty()) {       // test: switches of the thread view, e.g. "chain,internal"
+            const QString o = qEnvironmentVariable("EVAHPX_THREAD_OPTS");
+            QMetaObject::invokeMethod(root, "setThreadOptions", Q_ARG(QVariant, o.contains(QLatin1String("chain"))), Q_ARG(QVariant, o.contains(QLatin1String("internal"))), Q_ARG(QVariant, o.contains(QLatin1String("perthread"))));
+            wait(400);
+        }
+        if (!qEnvironmentVariable("EVAHPX_THREAD_WINDOW").isEmpty()) {     // test: the part of the task view that is shown, "from,to" in ms
+            const QStringList w = qEnvironmentVariable("EVAHPX_THREAD_WINDOW").split(QLatin1Char(','));
+            if (w.size() == 2) {
+                QMetaObject::invokeMethod(root, "showThreadWindow", Q_ARG(QVariant, w[0].toDouble()), Q_ARG(QVariant, w[1].toDouble()));
+                wait(400);
+            }
+        }
+        if (!qEnvironmentVariable("EVAHPX_GROUP").isEmpty()) {         // test: threads per group on the load and memory pages
+            QMetaObject::invokeMethod(root, "setLoadGroup", Q_ARG(QVariant, qEnvironmentVariable("EVAHPX_GROUP").toInt()));
+            wait(300);
+        }
+        if (!qEnvironmentVariable("EVAHPX_SCOPE").isEmpty()) {         // test: what the findings are about, "view" (the shown part), "phase:<n>" or "mode:<n>" (a stretch of tasks that share a name prefix)
+            const QString sc = qEnvironmentVariable("EVAHPX_SCOPE");
+            QMetaObject::invokeMethod(root, "setFindingsScope", Q_ARG(QVariant, sc.startsWith(QLatin1String("phase")) ? QStringLiteral("phase") : sc.startsWith(QLatin1String("mode")) ? QStringLiteral("mode") : sc),
+                                      Q_ARG(QVariant, sc.startsWith(QLatin1String("phase:")) ? sc.mid(6).toInt() : sc.startsWith(QLatin1String("mode:")) ? sc.mid(5).toInt() : -1),
+                                      Q_ARG(QVariant, qEnvironmentVariable("EVAHPX_OPEN", QStringLiteral("-1")).toInt()));   // EVAHPX_OPEN: the finding whose details are open
+            wait(600);
+        }
+        if (!qEnvironmentVariable("EVAHPX_PANEL").isEmpty()) {         // test: the panel of the task view: EVAHPX_PANEL=names|task|findings, EVAHPX_HI=<name>, EVAHPX_TASK=<id>, EVAHPX_HIST=run|wait|pause
+            QMetaObject::invokeMethod(root, "setPanel", Q_ARG(QVariant, qEnvironmentVariable("EVAHPX_PANEL")), Q_ARG(QVariant, qEnvironmentVariable("EVAHPX_HI")),
+                                      Q_ARG(QVariant, qEnvironmentVariable("EVAHPX_TASK")), Q_ARG(QVariant, qEnvironmentVariable("EVAHPX_HIST")));
+            wait(600);
+        }
         if (!qEnvironmentVariable("EVAHPX_3D_SELECT").isEmpty()) {     // test: the 3D tree looks at this locality
             QMetaObject::invokeMethod(root, "select3dLocality", Q_ARG(QVariant, qEnvironmentVariable("EVAHPX_3D_SELECT").toInt()));
             wait(900);
@@ -119,7 +147,7 @@ int main(int argc, char *argv[])
     qputenv("QML_XHR_ALLOW_FILE_READ", "1");
     QGuiApplication app(argc, argv);
     QGuiApplication::setApplicationName(QStringLiteral("EvaHPX"));
-    QGuiApplication::setApplicationVersion(QStringLiteral("0.0.5"));
+    QGuiApplication::setApplicationVersion(QStringLiteral("0.0.6"));
     QGuiApplication::setOrganizationName(QStringLiteral("EvaHPX"));
     QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/qt/qml/EvaHPX/assets/icon_256.png")));
     QQuickStyle::setStyle(QStringLiteral("Fusion"));
@@ -150,6 +178,10 @@ int main(int argc, char *argv[])
     }
     if (rendering) {
         auto *window = qobject_cast<QQuickWindow *>(root);
+        if (!qEnvironmentVariable("EVAHPX_SIZE").isEmpty()) {       // test: window size "width,height" of the PNG files
+            const QStringList wh = qEnvironmentVariable("EVAHPX_SIZE").split(QLatin1Char(','));
+            if (wh.size() == 2 && window) window->resize(wh[0].toInt(), wh[1].toInt());
+        }
         if (!qEnvironmentVariable("EVAHPX_REOPEN").isEmpty()) {     // test: open a second file while a late group is selected
             QMetaObject::invokeMethod(root, "select", Q_ARG(QVariant, 30));
             const QString other = qEnvironmentVariable("EVAHPX_REOPEN");
@@ -160,6 +192,11 @@ int main(int argc, char *argv[])
             QVariant report;
             QMetaObject::invokeMethod(root, "pathReport", Q_RETURN_ARG(QVariant, report));
             std::printf("PATHREPORT %s\n", qPrintable(report.toString()));
+        }
+        if (qEnvironmentVariable("EVAHPX_FINDINGS") == QLatin1String("1")) {
+            QVariant report;
+            QMetaObject::invokeMethod(root, "findingsReport", Q_RETURN_ARG(QVariant, report));
+            std::printf("FINDINGS %s\n", qPrintable(report.toString()));
         }
         if (qEnvironmentVariable("EVAHPX_START_PAGE") == QLatin1String("1"))
             QMetaObject::invokeMethod(root, "showStartPage");   // test: back to the start page after a run was loaded

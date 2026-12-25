@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.19)
 
-project(EvaHPX VERSION 0.0.5 LANGUAGES CXX)
+project(EvaHPX VERSION 0.0.6 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -37,6 +37,8 @@ endforeach()
 set_source_files_properties(qml/Main.qml PROPERTIES QT_RESOURCE_ALIAS Main.qml)
 set_source_files_properties(qml/ExampleList.qml PROPERTIES QT_RESOURCE_ALIAS ExampleList.qml)
 set_source_files_properties(qml/Tree3D.qml PROPERTIES QT_RESOURCE_ALIAS Tree3D.qml)
+set_source_files_properties(qml/ThreadView.qml PROPERTIES QT_RESOURCE_ALIAS ThreadView.qml)
+set_source_files_properties(qml/MatrixView.qml PROPERTIES QT_RESOURCE_ALIAS MatrixView.qml)
 
 qt_add_qml_module(evahpx
     URI EvaHPX
@@ -45,9 +47,15 @@ qt_add_qml_module(evahpx
         qml/Main.qml
         qml/ExampleList.qml
         qml/Tree3D.qml
+        qml/ThreadView.qml
+        qml/MatrixView.qml
     SOURCES
         src/run_file.h
         src/run_file.cpp
+        src/task_file.h
+        src/task_file.cpp
+        src/task_findings.cpp
+        src/task_stats.cpp
     RESOURCES
         assets/logo.png
         assets/icon_256.png

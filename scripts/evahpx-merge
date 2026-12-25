@@ -3,7 +3,8 @@
 
 Makes the EvaHPX run file (CSV) out of the raw logs of one run:
   parcels.loc<rank>.csv      HPX parcel log of every locality (patched HPX, HPX_PARCEL_LOG)
-  eduhpx.mpi.<rank>.bin      MPI log of every rank (measuring MPI, EDUHPX_MPI_LOG_DIR)
+  evahpx.mpi.<rank>.bin      MPI log of every rank (measuring MPI, EVAHPX_MPI_LOG_DIR); older runs: eduhpx.mpi.<rank>.bin
+  edumpi.<rank>.bin          or: MPI log of EduMPI_measurement (LD_PRELOAD on an MPI with the MPI_T entity sets, EDUMPI_LOG_DIR)
   clock_offsets.csv          offsets between the nodes (written by evahpx-run for several nodes), optional
 Standard library only. Formats: docs/mpi_log_format.md, docs/run_file_format.md."""
 import argparse
@@ -17,36 +18,53 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import evahpx_merge_core as core  # noqa: E402
 
-REC = struct.Struct("<QQQqqiHHIIII")  # one 64 byte record
+REC52 = struct.Struct("<QQQqqiHHI")  # the first 52 bytes of a record, the same in both formats
 HAS_DONE = 1 << 3
 
 
 def read_bin(path):
+    """Records of one rank: (function, start, end, done, send bytes, recv bytes, partner, flags).
+    Two formats: evahpx.mpi.<rank>.bin of the measuring MPI (EVAHPXM1, 64 byte records; the first release wrote
+    eduhpx.mpi.<rank>.bin with EDUHPXM1) and edumpi.<rank>.bin of
+    EduMPI_measurement (EDUMPIT1, 128 byte records, each followed by its partner bitmap if it has one).
+    The first 52 bytes of a record are the same in both, and so is the flag HAS_DONE."""
     data = open(path, "rb").read()
-    if data[:8] != b"EDUHPXM1":
+    magic = data[:8]
+    if magic not in (b"EVAHPXM1", b"EDUHPXM1", b"EDUMPIT1"):
         sys.exit("%s: not an EvaHPX MPI log" % path)
-    version, rec_size, rank, _world = struct.unpack_from("<IIii", data, 8)
-    if version != 1 or rec_size != 64:
+    t1 = magic == b"EDUMPIT1"
+    rec_size = 128 if t1 else 64
+    version, size, rank, _world = struct.unpack_from("<IIii", data, 8)
+    if version != 1 or size != rec_size:
         sys.exit("%s: unsupported log version %d" % (path, version))
     node = data[24:56].split(b"\0")[0].decode()
     (trailer,) = struct.unpack_from("<Q", data, 56)
-    end = trailer if trailer else len(data) - (len(data) - 64) % 64
+    end = trailer if trailer else len(data)
     funcs = []
-    if trailer and data[trailer:trailer + 8] == b"EDUHPXT1":
+    if trailer and data[trailer:trailer + 8] in ((b"EDUMPITR",) if t1 else (b"EVAHPXT1", b"EDUHPXT1")):
         nf, _nc = struct.unpack_from("<II", data, trailer + 8)
         funcs = [data[trailer + 16 + 32 * i:trailer + 48 + 32 * i].split(b"\0")[0].decode() for i in range(nf)]
     recs = []
-    for off in range(64, end, 64):
-        start, endt, done, sb, rb, partner, _comm, func, flags, _sc, _rc, _seq = REC.unpack_from(data, off)
+    off = 64
+    while off + rec_size <= end:
+        start, endt, done, sb, rb, partner, _comm, func, flags = REC52.unpack_from(data, off)
         recs.append((funcs[func] if func < len(funcs) else "", start, endt, done, sb, rb, partner, flags))
+        off += rec_size
+        if t1:      # a record of EDUMPIT1 is followed by the words of its partner bitmap
+            (words,) = struct.unpack_from("<I", data, off - rec_size + 104)
+            off += 8 * words
     return rank, node, recs
 
 
 def write_rows(run_dir):
     """EduMPI rows in the form the merge core reads (the Isend/Irecv rows of the database version)."""
-    paths = sorted(glob.glob(os.path.join(run_dir, "eduhpx.mpi.*.bin")))
+    paths = []
+    for pattern in ("evahpx.mpi.*.bin", "eduhpx.mpi.*.bin", "edumpi.*.bin"):
+        paths = sorted(glob.glob(os.path.join(run_dir, pattern)))
+        if paths:
+            break
     if not paths:
-        sys.exit("%s: no eduhpx.mpi.<rank>.bin files (run with the measuring MPI, EDUHPX_MPI_LOG_DIR set)" % run_dir)
+        sys.exit("%s: no evahpx.mpi.<rank>.bin or edumpi.<rank>.bin files (run with the measuring MPI, EVAHPX_MPI_LOG_DIR set)" % run_dir)
     nodes, n, node_of = set(), 0, {}
     with open(os.path.join(run_dir, "edumpi_rows.csv"), "w", newline="") as f:
         w = csv.writer(f, lineterminator="\n")
@@ -73,7 +91,7 @@ def main():
     ap.add_argument("-o", "--output", help="run file (default: RUN_DIR/run.csv)")
     ap.add_argument("--run", default="", help="name shown in the viewer (default: the name of RUN_DIR)")
     ap.add_argument("--program", default="")
-    ap.add_argument("--header-bytes", type=int, default=66)
+    ap.add_argument("--header-bytes", type=int, default=0, help="MPI message size minus parcel size (default: found from the logs)")
     ap.add_argument("--only-collectives", action="store_true",
                     help="leave out the groups that are not a collective (start-up and shutdown traffic): small files for examples")
     a = ap.parse_args()
