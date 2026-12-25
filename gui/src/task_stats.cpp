@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numeric>
+#include <vector>
 
 // nameStats(), durationHistogram() and taskInfo(): the numbers behind the table of task names and the page of one task.
 // Everything is read from the slices of the task file: a slice is one time a task ran on a worker thread; a task that ended a slice
@@ -17,8 +18,9 @@ double quantile(QVector<double> &v, double q)
 {
     if (v.isEmpty())
         return 0;
-    std::sort(v.begin(), v.end());
-    return v[std::min(int(v.size()) - 1, int(q * v.size()))];
+    const auto at = v.begin() + std::min<qsizetype>(v.size() - 1, qsizetype(q * v.size()));
+    std::nth_element(v.begin(), at, v.end());
+    return *at;
 }
 
 struct Piece
@@ -39,44 +41,60 @@ struct TaskFile::NameData
     int tasks = 0, moved = 0;
 };
 
-void TaskFile::collectNames(double a, double b, QHash<qint32, NameData> &out) const
+void TaskFile::collectNames(double a, double b, QHash<qint32, NameData> &out, int only) const
 {
-    struct First { double t0, created; qint32 name; };
-    QHash<quint64, First> first;
-    QHash<quint64, QVector<Piece>> pieces;               // only tasks that have more than one slice are needed later
-    QHash<quint64, int> seen;
+    struct Part                                          // a slice of a task that has more than one
+    {
+        double t0, t1, ran;
+        quint32 task;
+        qint32 row, name;
+        quint8 end;
+    };
+    std::vector<Part> parts;
+    auto want = [only](qint32 name) { return only < 0 || name == only; };
     for (int r = 0; r < m_rows.size(); ++r)
         for (const Slice &s : m_rows[r]) {
             if (s.t1 <= a || s.t0 >= b || skipped(s))
                 continue;
+            const TaskRecord &t = m_store.tasks[s.task];
+            const bool single = s.next == TaskStore::kNone && &m_store.slices[t.first] == &s;
+            if (!single)
+                parts.push_back({s.t0, s.t1, s.ran(), s.task, qint32(r), s.name, quint8(s.end)});
+            if (!want(s.name))
+                continue;
             NameData &d = out[s.name];
             d.run.append(s.ran());
             d.total += s.ran();
-            auto f = first.find(s.task);
-            if (f == first.end()) {
-                first.insert(s.task, {s.t0, s.created, s.name});
+            if (single) {
                 ++d.tasks;
-            } else if (s.t0 < f->t0) {
-                *f = {s.t0, s.created, s.name};
+                if (t.created >= 0)
+                    d.wait.append(std::max(0.0, s.t0 - t.created));
             }
-            pieces[s.task].append({s.t0, s.t1, qint32(r), s.end, s.ran()});
         }
-    for (auto f = first.constBegin(); f != first.constEnd(); ++f)
-        if (f->created >= 0)
-            out[f->name].wait.append(std::max(0.0, f->t0 - f->created));
-    for (auto p = pieces.begin(); p != pieces.end(); ++p) {
-        if (p->size() < 2)
-            continue;
-        std::sort(p->begin(), p->end(), [](const Piece &x, const Piece &y) { return x.t0 < y.t0; });
-        const qint32 name = first.value(p.key()).name;
-        NameData &d = out[name];
-        for (int k = 1; k < p->size(); ++k) {
-            const Piece &prev = p->at(k - 1), &next = p->at(k);
-            if (prev.end == 0 || next.t0 <= prev.t1)        // nested or finished: no pause
-                continue;
-            d.pause.append(next.t0 - prev.t1);
-            d.moved += next.row != prev.row;
+    std::sort(parts.begin(), parts.end(), [](const Part &x, const Part &y) {
+        return x.task != y.task ? x.task < y.task : x.t0 != y.t0 ? x.t0 < y.t0 : x.row < y.row;
+    });
+    for (size_t i = 0; i < parts.size();) {              // one task after the other
+        size_t end = i, lowest = i;
+        for (; end < parts.size() && parts[end].task == parts[i].task; ++end)
+            if (parts[end].row < parts[lowest].row)
+                lowest = end;
+        if (want(parts[lowest].name))
+            ++out[parts[lowest].name].tasks;
+        if (want(parts[i].name)) {
+            NameData &d = out[parts[i].name];
+            const double created = m_store.tasks[parts[i].task].created;
+            if (created >= 0)
+                d.wait.append(std::max(0.0, parts[i].t0 - created));
+            for (size_t k = i + 1; k < end; ++k) {
+                const Part &prev = parts[k - 1], &next = parts[k];
+                if (prev.end == 0 || next.t0 <= prev.t1)        // nested or finished: no pause
+                    continue;
+                d.pause.append(next.t0 - prev.t1);
+                d.moved += next.row != prev.row;
+            }
         }
+        i = end;
     }
 }
 
@@ -102,13 +120,13 @@ QVariantList TaskFile::nameStats(double a, double b) const
         m["mean"] = d.run.isEmpty() ? 0.0 : d.total / d.run.size();
         m["p50"] = quantile(d.run, 0.5);
         m["p90"] = quantile(d.run, 0.9);
-        m["max"] = d.run.isEmpty() ? 0.0 : d.run.last();
+        m["max"] = d.run.isEmpty() ? 0.0 : *std::max_element(d.run.begin(), d.run.end());
         m["waitP50"] = quantile(d.wait, 0.5);
         m["waitP90"] = quantile(d.wait, 0.9);
         m["pauses"] = int(d.pause.size());
         m["pauseTotal"] = std::accumulate(d.pause.begin(), d.pause.end(), 0.0);
         m["pauseP50"] = quantile(d.pause, 0.5);
-        m["pauseMax"] = d.pause.isEmpty() ? 0.0 : d.pause.last();
+        m["pauseMax"] = d.pause.isEmpty() ? 0.0 : *std::max_element(d.pause.begin(), d.pause.end());
         m["moved"] = d.moved;
         out.append(m);
     }
@@ -120,7 +138,7 @@ QVector<double> TaskFile::durationHistogram(int name, double a, double b, const 
 {
     QVector<double> counts(33, 0.0);
     QHash<qint32, NameData> data;
-    collectNames(a, b, data);
+    collectNames(a, b, data, name);
     const auto it = data.constFind(name);
     if (it == data.constEnd())
         return counts;
@@ -134,23 +152,19 @@ QVector<double> TaskFile::durationHistogram(int name, double a, double b, const 
 QVariantMap TaskFile::taskInfo(const QString &taskText) const
 {
     QVariantMap out;
-    const quint64 task = taskText.toULongLong();
-    if (!task)
+    const quint32 task = m_store.indexOf(taskText.toULongLong());
+    if (task == TaskStore::kNone)
         return out;
     QVector<Piece> ps;
-    double created = -1;
+    const double created = m_store.tasks[task].created;
+    const quint64 parent = m_store.tasks[task].parent;
     qint32 name = -1;
-    quint64 parent = 0;
-    for (int r = 0; r < m_rows.size(); ++r)
-        for (const Slice &s : m_rows[r])
-            if (s.task == task) {
-                ps.append({s.t0, s.t1, qint32(r), s.end, s.ran()});
-                if (name < 0 || s.t0 < ps.first().t0) {
-                    name = s.name;
-                    created = s.created;
-                    parent = s.parent;
-                }
-            }
+    for (quint32 i = m_store.tasks[task].first; i != TaskStore::kNone; i = m_store.slices[i].next) {
+        const Slice &s = m_store.slices[i];
+        ps.append({s.t0, s.t1, qint32(m_store.rowOf(i)), quint8(s.end), s.ran()});
+        if (name < 0 || s.t0 < ps.first().t0)
+            name = s.name;
+    }
     if (ps.isEmpty())
         return out;
     std::sort(ps.begin(), ps.end(), [](const Piece &x, const Piece &y) { return x.t0 < y.t0; });
@@ -171,13 +185,14 @@ QVariantMap TaskFile::taskInfo(const QString &taskText) const
         m["rowFrom"] = prev.row;
         m["rowTo"] = next.row;
         m["why"] = prev.end == 1 ? QStringLiteral("yielded") : QStringLiteral("suspended");
+        pauseTotal += next.t0 - prev.t1;
+        moved += next.row != prev.row;
+        if (pauses.size() >= 100)
+            continue;
         const QVariantMap w = wakeInto(next.row, next.t0);
         if (!w.isEmpty())
             m["wake"] = w;
-        pauseTotal += next.t0 - prev.t1;
-        moved += next.row != prev.row;
-        if (pauses.size() < 100)
-            pauses.append(m);
+        pauses.append(m);
     }
     out["task"] = taskText;
     out["name"] = m_names.value(name);
@@ -205,14 +220,13 @@ QVariantMap TaskFile::workerLoad(double a, double b) const
     QVariantMap out;
     if (!m_loaded || b <= a)
         return out;
-    auto driver = [&](int name) { return name >= 0 && m_names.value(name).startsWith(QLatin1String("hpx_main")); };
     QVariantList rows;
     for (int r = 0; r < m_rows.size(); ++r) {
         if (!isWorker(r))
             continue;
         double sum = 0;
         for (const Slice &s : m_rows[r]) {
-            if (s.t1 <= a || s.t0 >= b || skipped(s) || driver(s.name))
+            if (s.t1 <= a || s.t0 >= b || skipped(s) || isDriver(s.name))
                 continue;
             const double len = s.t1 - s.t0;
             if (len <= 0)
@@ -238,13 +252,12 @@ QVariantList TaskFile::namePrefixes() const
     QVariantList out;
     if (!m_loaded)
         return out;
-    auto driver = [&](int name) { return name >= 0 && m_names.value(name).startsWith(QLatin1String("hpx_main")); };
     struct P { double t0 = 1e300, t1 = 0, work = 0; };
     QMap<QString, P> by;
     double total = 0;
     for (const auto &row : m_rows)
         for (const Slice &s : row) {
-            if (skipped(s) || driver(s.name) || s.name < 0)
+            if (skipped(s) || isDriver(s.name) || s.name < 0)
                 continue;
             const QString &n = m_names.value(s.name);
             total += s.excl;

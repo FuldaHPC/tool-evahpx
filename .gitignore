@@ -5,3 +5,4 @@ out/
 .qtcreator/
 build*/
 release-assets/
+*.csv.cache

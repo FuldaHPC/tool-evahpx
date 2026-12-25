@@ -91,6 +91,12 @@ The view needs task data, recorded with `evahpx-run --tasks` and an HPX built wi
 [tracing guide](../docs/tracing_guide.md#worker-threads-optional)). The viewer finds `tasks.csv` in the folder of `run.csv`. Without it the view shows a note, and
 everything else works as usual.
 
+**Big recordings.** The first time you open a `tasks.csv` of 200 MB or more, the viewer writes a cache file `tasks.csv.cache` next to it (or in the cache folder of your
+user account if that folder is write-protected). After that the recording opens at once and does not have to fit into the memory: the system only reads the parts that
+are needed. The cache takes about 115 bytes per task on the disk, less than `tasks.csv` itself. You can delete it at any time, and a new one is made when `tasks.csv` has
+changed. If there is not enough room on the disk, the viewer keeps the data in memory. The environment variable `EVAHPX_TASK_CACHE` sets the size from which a cache is
+made: `off`, `always` or a number of megabytes.
+
 One row is one worker thread, a bar is a task, its colour is the name of the task. Empty means that the thread was idle. The strip on top shows how many threads
 are busy. Mouse wheel zooms, dragging moves. Click a task to see its parent (cyan) and its children (yellow).
 

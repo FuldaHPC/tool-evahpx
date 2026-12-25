@@ -13,12 +13,14 @@
 
 #include <algorithm>
 
+#include "task_store.h"
+
 // One task file of EvaHPX (CSV, format 1, see docs/task_file_format.md): what the worker threads of HPX did. One row for every
 // time a task ran on a worker thread (a "slice"), made by evahpx-tasks from the task logs of HPX. Times are microseconds
 // since the epoch (as in the run file).
 //
 // The file can be big (millions of slices), so the view does not get them one by one: spans() merges what is smaller than a
-// pixel, sliceAt() finds the one under the mouse.
+// pixel, sliceAt() finds the one under the mouse. The data of a big file are not held in memory but in a cache file (task_store.h).
 class TaskFile : public QObject
 {
     Q_OBJECT
@@ -51,6 +53,9 @@ public:
     Q_INVOKABLE QUrl companion(const QUrl &file) const;
     Q_INVOKABLE bool load(const QUrl &file);
     Q_INVOKABLE void unload();
+    // Task files of at least this size (bytes) get a cache file. The environment variable EVAHPX_TASK_CACHE changes it: off (never),
+    // always, or a number of megabytes.
+    static constexpr qint64 kCacheBytes = 200'000'000;
 
     // Values that one task handed to another one inside a locality (the consumer was made by the producer: for a dataflow
     // the task that finished its last input), counted when the consumer starts in the window [a, b]. Only tasks of the program.
@@ -59,7 +64,8 @@ public:
     Q_INVOKABLE QVector<double> handoverTotals(double a, double b) const;
     Q_INVOKABLE QVariantMap handoverMatrix(int loc, double a, double b) const;
     // The hand-overs that overlap the window [a, b], at most limit, as a flat list of loc, row of the producer's thread, row of the
-    // consumer's thread, time of the producer, time of the consumer, 1 if the consumer was woken by a value (else made by the producer)
+    // consumer's thread, time of the producer, time of the consumer, 1 if the consumer was woken by a value (else made by the producer).
+    // If there are more, they are picked evenly.
     // The wake-up that let a task go on at time t0 on the thread of the row: from (worker), set (time the value was set), empty if none
     Q_INVOKABLE QVariantMap wakeInto(int row, double t0) const;
     Q_INVOKABLE QVector<double> handoverLines(double a, double b, int limit) const;
@@ -124,7 +130,7 @@ public:
     Q_INVOKABLE QVector<double> dependencies(double a, double b, int limit) const;
 
     struct NameData;
-    void collectNames(double a, double b, QHash<qint32, NameData> &out) const;
+    void collectNames(double a, double b, QHash<qint32, NameData> &out, int only = -1) const;      // only: just this name
     QVariantMap chainIn(double a, double b) const;      // criticalChain() for the tasks that run inside [a, b]
 
     bool hideInternal() const { return m_hideInternal; }
@@ -151,29 +157,12 @@ signals:
     void filterChanged();
 
 private:
-    struct Slice
-    {
-        double t0, t1;
-        quint64 task, parent;
-        double created;       // -1: unknown
-        qint32 name;
-        quint8 end;           // 0 finished, 1 yielded, 2 suspended
-        float excl = 0;       // microseconds in which this slice ran itself (not the tasks that ran inside it)
-        float gap = 0;        // a joined slice (see kJoinUs): the sum of the gaps between its pieces
-        quint32 pieces = 1;   // ... and how many pieces it is made of
-        double ran() const { return t1 - t0 - gap; }
-        double share() const { return pieces > 1 && t1 > t0 ? std::max(0.0, ran() / (t1 - t0)) : 1.0; }   // of the time from t0 to t1
-    };
+    using Slice = TaskSlice;
+    using SliceRow = Span<const TaskSlice>;
     // A task that waits in a loop (hpx_main often does) yields every few microseconds and goes on right away on the same thread:
     // millions of tiny slices. Pieces with a gap of at most this long (microseconds) are read as one slice. evahpx-tasks joins
     // them too, this is for files made before it did.
     static constexpr double kJoinUs = 1.0;
-    struct Dep
-    {
-        quint64 from, to;
-        double tFrom, tTo;
-        qint32 fromRow, toRow;
-    };
     bool skipped(const Slice &s) const
     {
         if (s.name < 0 || s.name >= m_nameInternal.size())
@@ -187,46 +176,33 @@ private:
     bool isWorker(int row) const { return row >= 0 && row < m_rowWorker.size() && m_rowWorker[row] != kOtherThread; }
     int workerCount() const { return int(m_rowWorker.size() - m_rowWorker.count(kOtherThread)); }
     void fail(const QString &message);
-    int rowOfTask(quint64 task, int *index) const;    // row and index of the first slice of a task, -1 if none
+    bool isDriver(int name) const { return name >= 0 && m_names.value(name).startsWith(QLatin1String("hpx_main")); }   // only starts the work and waits
+    enum class Built { Ok, Failed, NoRoom };
+    // Reads the CSV into m_store. dir: where the store and the temporary files go, empty: in memory. NoRoom: not enough space in dir.
+    Built build(QFile &f, const QString &shown, const QString &dir);
+    void writeMeta();
+    bool readMeta();                                  // names, rows and numbers of the whole run from m_store.meta
+    // calls f(locality, worker of the producer, worker of the consumer, time of the producer, time of the consumer, woken by a value)
+    template <typename F> void eachHandover(double a, double b, bool wholeLine, F f) const;
 
     bool m_loaded = false;
     QString m_name;
     QString m_error;
     QStringList m_rowLabels;
     QStringList m_names;
-    QVector<QVector<Slice>> m_rows;       // sorted by start time
+    TaskStore m_store;                    // slices, tasks, dependencies, wake-ups, parcels
+    QVector<SliceRow> m_rows;             // the slices of every row, sorted by start time
     bool m_hideInternal = true;
     bool m_showBackground = false;
     QVector<char> m_nameBg;               // per name: the background work of an idle worker
     QVector<char> m_nameInternal;         // per name: a task of HPX itself
     int m_internalSlices = 0;
-    struct Hand
-    {
-        int loc, from, to;      // the locality and the worker threads of the producer and of the consumer
-        double t;               // when the consumer starts
-        double tFrom;           // when the producer ended / the value was set
-        bool wake;              // a task woken by a value (else: a task that was made by the producer)
-    };
-    struct Wake
-    {
-        qint32 loc, from, to;
-        double t0, t1;
-    };
-    QVector<Wake> m_wakes;
-    void buildHandovers() const;
-    mutable QVector<Hand> m_hands;
-    mutable bool m_handsBuilt = false;
-    struct ParcelEnds
-    {
-        qint32 sendLoc = -1, sendWorker = -1, recvLoc = -1, recvWorker = -1;
-    };
-    QHash<QByteArray, ParcelEnds> m_parcels;
     QHash<quint32, int> m_rowIndex;       // (locality << 16 | worker) -> row
+    QVector<quint32> m_rowKeys;           // row -> (locality << 16 | worker)
     QVector<int> m_rowWorker;
     QVector<int> m_rowLoc;                // the locality of every row
     QVector<int> m_nameFamily;
     QHash<quint32, int> m_tileHome;       // (tile row << 16 | tile col) -> worker thread that first wrote the tile
-    QVector<Dep> m_deps;
     QVector<int> m_nameCount;
     QVector<double> m_nameTotal;
     double m_tmin = 0, m_tmax = 0;

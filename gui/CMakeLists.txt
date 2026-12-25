@@ -56,6 +56,8 @@ qt_add_qml_module(evahpx
         src/task_file.cpp
         src/task_findings.cpp
         src/task_stats.cpp
+        src/task_store.h
+        src/task_store.cpp
     RESOURCES
         assets/logo.png
         assets/icon_256.png

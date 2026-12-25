@@ -154,7 +154,7 @@ Item {
         modes = file && file.loaded ? file.namePrefixes() : [];
         scopeKind = "all";
         scopeIndex = -1;
-        showFindings = file && file.loaded && file.sliceCount < 2000000;
+        showFindings = file && file.loaded && file.sliceCount < 10000000;
         updateFindings();
     }
     function updateFindings() {

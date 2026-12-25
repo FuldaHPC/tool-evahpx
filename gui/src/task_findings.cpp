@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
+#include <vector>
 
 // findings(): what the task data say about where the worker threads had nothing to do, and why (see task_file.h).
 // Everything is computed from the slices of the task file: when a task was made (created), when it first ran, how many tasks
@@ -25,20 +27,11 @@ QString dur(double us)
 
 QString pct(double f) { return QString::number(std::lround(100 * f)) + QStringLiteral(" %"); }
 
-struct Work
-{
-    double t0, t1;
-    quint64 task, parent;
-    double created;
-    qint32 name, row;
-};
-
-// the work of one locality: its slices (the program's tasks, not the tasks of HPX and not the polling of idle workers) and the
-// counts that follow from them
+// the work of one locality: the counts that follow from its slices (the program's tasks, not the tasks of HPX and not the polling of
+// idle workers)
 struct Loc
 {
     int workers = 0;
-    QVector<Work> ws;
     QVector<double> starts, ends;       // sorted: how many tasks run at time t
     QVector<double> made, begun;        // sorted: how many tasks are ready at time t (made, not yet started)
     bool readyKnown = false;
@@ -92,52 +85,60 @@ QVariantList TaskFile::findingsIn(double a0, double b0) const
     };
     auto unnamed = [&](int name) { return m_names.value(name).startsWith(QLatin1String("<unnamed")); };
 
-    // the work of every locality
-    QMap<int, Loc> locs;
-    QHash<quint64, qint32> nameOf;
-    for (int r = 0; r < m_rows.size() && r < m_rowLoc.size(); ++r) {
-        if (!isWorker(r))
-            continue;
-        Loc &l = locs[m_rowLoc[r]];
-        ++l.workers;
-        for (const Slice &s : m_rows[r])
-            if (work(s) && s.t1 > a0 && s.t0 < b0) {
-                l.ws.append({s.t0, s.t1, s.task, s.parent, s.created, s.name, qint32(r)});
-                if (!nameOf.contains(s.task))
-                    nameOf.insert(s.task, s.name);
+    QMap<int, QVector<int>> rowsOfLoc;                       // the rows of the worker threads
+    for (int r = 0; r < m_rows.size() && r < m_rowLoc.size(); ++r)
+        if (isWorker(r))
+            rowsOfLoc[m_rowLoc[r]].append(r);
+    // calls f(slice, row) for the work of a locality in the window
+    auto forWork = [&](int loc, auto f) {
+        for (int r : rowsOfLoc.value(loc))
+            for (const Slice &s : m_rows[r])
+                if (work(s) && s.t1 > a0 && s.t0 < b0)
+                    f(s, r);
+    };
+    // One locality after the other is looked at: the counts of all of them together would need much memory
+    auto countLoc = [&](int loc) {
+        Loc l;
+        l.workers = int(rowsOfLoc.value(loc).size());
+        qsizetype tasks = 0;
+        auto begins = [&](const TaskRecord &t, double t0) {
+            ++tasks;
+            if (t.created >= 0) {
+                l.made.append(t.created);
+                l.begun.append(std::max(t0, t.created));
             }
-    }
-    for (auto it = locs.begin(); it != locs.end();) {
-        if (it->ws.isEmpty() || it->workers == 0) {
-            it = locs.erase(it);
-            continue;
+        };
+        std::vector<std::pair<quint32, double>> more;        // tasks with more than one slice: task, start
+        forWork(loc, [&](const Slice &s, int) {
+            l.starts.append(s.t0);
+            l.ends.append(s.t1);
+            const TaskRecord &t = m_store.tasks[s.task];
+            if (s.next == TaskStore::kNone && &m_store.slices[t.first] == &s)
+                begins(t, s.t0);
+            else
+                more.push_back({s.task, s.t0});
+        });
+        std::sort(more.begin(), more.end());
+        for (size_t i = 0; i < more.size(); ++i)
+            if (i == 0 || more[i].first != more[i - 1].first)
+                begins(m_store.tasks[more[i].first], more[i].second);
+        for (QVector<double> *v : {&l.starts, &l.ends, &l.made, &l.begun})
+            std::sort(v->begin(), v->end());
+        l.readyKnown = l.made.size() * 2 > tasks;
+        return l;
+    };
+    // the name of a task: of its first slice that is work and lies in the window, -1 if there is none
+    auto nameOf = [&](quint32 task) -> qint32 {
+        if (task == TaskStore::kNone)
+            return -1;
+        for (quint32 i = m_store.tasks[task].first; i != TaskStore::kNone; i = m_store.slices[i].next) {
+            const Slice &s = m_store.slices[i];
+            if (work(s) && s.t1 > a0 && s.t0 < b0 && isWorker(m_store.rowOf(i)))
+                return s.name;
         }
-        Loc &l = *it;
-        QHash<quint64, QPair<double, double>> first;          // task -> first start, created
-        for (const Work &w : std::as_const(l.ws)) {
-            l.starts.append(w.t0);
-            l.ends.append(w.t1);
-            auto f = first.find(w.task);
-            if (f == first.end())
-                first.insert(w.task, {w.t0, w.created});
-            else if (w.t0 < f->first)
-                *f = {w.t0, w.created};
-        }
-        std::sort(l.starts.begin(), l.starts.end());
-        std::sort(l.ends.begin(), l.ends.end());
-        for (const auto &f : std::as_const(first))
-            if (f.second >= 0) {
-                l.made.append(f.second);
-                l.begun.append(std::max(f.first, f.second));
-            }
-        l.readyKnown = l.made.size() * 2 > first.size();
-        std::sort(l.made.begin(), l.made.end());
-        std::sort(l.begun.begin(), l.begun.end());
-        ++it;
-    }
-    if (locs.isEmpty())
-        return out;
-    const bool many = locs.size() > 1;
+        return -1;
+    };
+    int withWork = 0;
     const double span = b0 - a0;
 
     struct Finding
@@ -148,9 +149,12 @@ QVariantList TaskFile::findingsIn(double a0, double b0) const
     };
     QVector<Finding> found;
 
-    for (auto li = locs.constBegin(); li != locs.constEnd(); ++li) {
+    for (auto li = rowsOfLoc.constBegin(); li != rowsOfLoc.constEnd(); ++li) {
         const int loc = li.key();
-        const Loc &l = li.value();
+        const Loc l = countLoc(loc);
+        if (l.starts.isEmpty())
+            continue;
+        ++withWork;
         auto rel = [&](double t) { return QStringLiteral("+") + dur(t - m_tmin); };
 
         // how busy the threads were, in equal parts of the run (tasks that run inside another one count once)
@@ -209,13 +213,13 @@ QVariantList TaskFile::findingsIn(double a0, double b0) const
             // what ran there
             QHash<qint32, double> byName;
             double all = 0;
-            for (const Work &w : l.ws) {
+            forWork(loc, [&](const Slice &w, int) {
                 const double o = std::min(w.t1, b) - std::max(w.t0, a);
                 if (o > 0) {
                     byName[w.name] += o;
                     all += o;
                 }
-            }
+            });
             QList<QPair<double, qint32>> top;
             for (auto n = byName.constBegin(); n != byName.constEnd(); ++n)
                 top.append({n.value(), n.key()});
@@ -230,13 +234,19 @@ QVariantList TaskFile::findingsIn(double a0, double b0) const
             if (!top.isEmpty()) {                 // who made the tasks that ran most
                 QHash<QString, int> by;
                 int n = 0;
-                QSet<quint64> seen;
-                for (const Work &w : l.ws)
-                    if (w.name == top[0].second && w.t0 >= a && w.t0 < b && w.parent != 0 && !seen.contains(w.task)) {
+                QSet<quint32> seen;               // tasks with more than one slice count once
+                forWork(loc, [&](const Slice &w, int) {
+                    const TaskRecord &t = m_store.tasks[w.task];
+                    if (w.name != top[0].second || w.t0 < a || w.t0 >= b || t.parent == 0)
+                        return;
+                    if (w.next != TaskStore::kNone || &m_store.slices[t.first] != &w) {
+                        if (seen.contains(w.task))
+                            return;
                         seen.insert(w.task);
-                        ++n;
-                        by[m_names.value(nameOf.value(w.parent, -1), QStringLiteral("?"))]++;
                     }
+                    ++n;
+                    by[m_names.value(nameOf(t.parentIndex), QStringLiteral("?"))]++;
+                });
                 QList<QPair<int, QString>> mk;
                 for (auto k = by.constBegin(); k != by.constEnd(); ++k)
                     mk.append({k.value(), k.key()});
@@ -267,35 +277,25 @@ QVariantList TaskFile::findingsIn(double a0, double b0) const
             // waves: all threads (nearly) idle again and again, with a group of tasks in between: a barrier after every step
             {
                 const int limit = std::max(2, l.workers / 16);
-                struct Ev { double t; int d; };
-                QVector<Ev> ev;
-                for (const Work &w : l.ws) {
-                    if (w.t1 < a || w.t0 > b)
-                        continue;
-                    ev.append({w.t0, 1});
-                    ev.append({w.t1, -1});
-                }
-                std::sort(ev.begin(), ev.end(), [](const Ev &x, const Ev &y) { return x.t < y.t || (x.t == y.t && x.d > y.d); });
-                int n = 0;
+                // the starts and ends in time order (at the same time the starts first), from a on
+                qsizetype s = std::lower_bound(l.starts.begin(), l.starts.end(), a) - l.starts.begin();
+                qsizetype e = std::lower_bound(l.ends.begin(), l.ends.end(), a) - l.ends.begin();
+                int n = int(s - e);                    // what runs at a
                 double since = -1;
-                bool started = false;
                 QVector<QPair<double, double>> gaps;
-                for (const Ev &e : std::as_const(ev)) {
-                    if (!started && e.t >= a) {            // the slices that began before a are counted now
-                        started = true;
-                        if (n <= limit)
-                            since = a;
-                    }
-                    n += e.d;
-                    if (e.t < a)
-                        continue;
-                    if (e.t > b)
+                if (n <= limit)
+                    since = a;
+                while (s < l.starts.size() || e < l.ends.size()) {
+                    const bool start = e >= l.ends.size() || (s < l.starts.size() && l.starts[s] <= l.ends[e]);
+                    const double t = start ? l.starts[s++] : l.ends[e++];
+                    n += start ? 1 : -1;
+                    if (t > b)
                         break;
                     if (n <= limit && since < 0)
-                        since = e.t;
+                        since = t;
                     if (n > limit && since >= 0) {
-                        if (e.t - since >= 300)
-                            gaps.append({since, e.t});
+                        if (t - since >= 300)
+                            gaps.append({since, t});
                         since = -1;
                     }
                 }
@@ -331,18 +331,23 @@ QVariantList TaskFile::findingsIn(double a0, double b0) const
 
         // very many tiny tasks, while threads are idle and tasks are ready: the work of starting them is as big as the work itself
         {
-            QHash<qint32, QVector<double>> tiny;
-            for (const Work &w : l.ws)
-                if (w.t1 - w.t0 < 50)
-                    tiny[w.name].append(w.t0);
+            struct Tiny { int count = 0; QVector<int> per; };       // how many, in every part of the run
+            QMap<qint32, Tiny> tiny;
+            forWork(loc, [&](const Slice &w, int) {
+                if (w.t1 - w.t0 >= 50)
+                    return;
+                Tiny &t = tiny[w.name];
+                if (t.per.isEmpty())
+                    t.per.fill(0, bins);
+                ++t.count;
+                ++t.per[std::clamp(int((w.t0 - a0) / width), 0, bins - 1)];
+            });
             for (auto t = tiny.constBegin(); t != tiny.constEnd(); ++t) {
-                if (t->size() < 1000 || !l.readyKnown)
+                if (t->count < 1000 || !l.readyKnown)
                     continue;
                 // where they are: the longest stretch of the run in which they come in large numbers
-                QVector<int> per(bins, 0);
-                int most = 0;
-                for (double x : *t)
-                    most = std::max(most, ++per[std::clamp(int((x - a0) / width), 0, bins - 1)]);
+                const QVector<int> &per = t->per;
+                const int most = *std::max_element(per.begin(), per.end());
                 const int level = std::max(10, int(0.15 * most));
                 int bestFrom = -1, bestTo = -1, bestSum = 0;
                 for (int i = 0; i < bins;) {
@@ -380,6 +385,9 @@ QVariantList TaskFile::findingsIn(double a0, double b0) const
         }
     }
 
+    if (withWork == 0)
+        return out;
+
     // the chain that decided the run time: how long does it wait, and what is going on while it does?
     const QVariantMap chain = chainIn(a0, b0);
     if (chain.value(QStringLiteral("count")).toInt() > 0) {
@@ -387,9 +395,8 @@ QVariantList TaskFile::findingsIn(double a0, double b0) const
         const double spanUs = chain.value(QStringLiteral("spanUs")).toDouble(), runUs = chain.value(QStringLiteral("runUs")).toDouble();
         const int row0 = sl.isEmpty() ? 0 : int(sl[0]);
         const int loc = row0 >= 0 && row0 < m_rowLoc.size() ? m_rowLoc[row0] : 0;
-        const auto li = locs.constFind(loc);
-        if (spanUs > 0 && li != locs.constEnd()) {
-            const Loc &l = li.value();
+        const Loc l = countLoc(loc);
+        if (spanUs > 0 && !l.starts.isEmpty()) {
             const double ran = runUs / spanUs;
             QString text = QStringLiteral("The chain of tasks that decided the run time has %1 tasks, each made by the one before. From its first to its last task %2 pass; its tasks run %3 of that (%4).")
                                .arg(chain.value(QStringLiteral("count")).toInt()).arg(dur(spanUs)).arg(dur(runUs)).arg(pct(ran));
@@ -473,7 +480,7 @@ QVariantList TaskFile::findingsIn(double a0, double b0) const
         if (g.locs.size() > 1) {
             title = QStringLiteral("%1 localities: ").arg(g.locs.size()) + title;
             text = QStringLiteral("The same on %1 localities. The numbers are those of the first one.\n").arg(g.locs.size()) + text;
-        } else if (many && g.f.loc >= 0) {
+        } else if (withWork > 1 && g.f.loc >= 0) {
             title = QStringLiteral("L%1: ").arg(g.f.loc) + title;
         }
         out.append(QVariantMap{{"kind", g.f.kind}, {"level", g.f.level}, {"title", title}, {"brief", g.f.brief}, {"text", text},
@@ -496,7 +503,6 @@ QVariantList TaskFile::phases() const
     QVector<double> named(bins, 0.0), anon(bins, 0.0);
     QHash<qint32, double> byName;
     auto isAnon = [&](int name) { return m_names.value(name).startsWith(QLatin1String("<unnamed")); };
-    auto isDriver = [&](int name) { return m_names.value(name).startsWith(QLatin1String("hpx_main")); };
     for (int r = 0; r < m_rows.size(); ++r) {
         if (!isWorker(r))
             continue;
@@ -558,7 +564,7 @@ QVariantList TaskFile::phases() const
     for (int k = 1; k < st.size(); ++k) {
         const double e = m_tmin + st[k].from * width;
         double best = e;
-        for (const QVector<Slice> &v : m_rows)
+        for (const SliceRow &v : m_rows)
             for (const Slice &s : v) {
                 if (s.t0 < e - width || s.t0 > e + width || s.name < 0 || s.name >= m_nameInternal.size() || m_nameInternal[s.name] || isDriver(s.name))
                     continue;
@@ -572,7 +578,7 @@ QVariantList TaskFile::phases() const
         byName.clear();
         for (int b = st[k].from; b < st[k].to; ++b)
             busy += named[b] + anon[b];
-        for (const QVector<Slice> &v : m_rows)
+        for (const SliceRow &v : m_rows)
             for (const Slice &s : v)
                 if (s.t0 >= edge[k] && s.t0 < edge[k + 1] && s.name >= 0 && s.name < m_nameInternal.size() && !m_nameInternal[s.name] && !m_nameBg.value(s.name) && !isDriver(s.name))
                     byName[s.name] += s.ran();
