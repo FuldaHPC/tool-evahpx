@@ -36,17 +36,18 @@ With the optional task data you also see which task ran on which worker thread, 
 
 ## Download
 
-Ready-made viewer (version 0.0.6), built by the workflows on the branch `deploy`:
+Ready-made viewer (version 0.0.5), built by the workflows on the branch `deploy`. Version 0.0.6 with the view of the worker threads is not released yet,
+until then it has to be [built from the source](gui/README.md):
 
 | System | File |
 |---|---|
-| Linux | [`EvaHPX_0.0.6-x86_64.AppImage`](https://github.com/FuldaHPC/tool-evahpx/releases/download/v0.0.6/EvaHPX_0.0.6-x86_64.AppImage): make it executable (`chmod +x`), then start it |
-| macOS | [`EvaHPX_0.0.6.dmg`](https://github.com/FuldaHPC/tool-evahpx/releases/download/v0.0.6/EvaHPX_0.0.6.dmg): the app is not signed, see the note below |
-| Windows | [`EvaHPX_0.0.6-windows.zip`](https://github.com/FuldaHPC/tool-evahpx/releases/download/v0.0.6/EvaHPX_0.0.6-windows.zip): unpack, start `evahpx.exe` |
-| Example run files | [`EvaHPX_0.0.6_examples.zip`](https://github.com/FuldaHPC/tool-evahpx/releases/download/v0.0.6/EvaHPX_0.0.6_examples.zip), also built into the app: *File > Examples* |
-| Measuring MPI (source) | [`evahpx_mpi_data-5.0.11rc1-evahpx1.tar.gz`](https://github.com/FuldaHPC/tool-evahpx/releases/download/v0.0.6/evahpx_mpi_data-5.0.11rc1-evahpx1.tar.gz) and its [`.sha256`](https://github.com/FuldaHPC/tool-evahpx/releases/download/v0.0.6/evahpx_mpi_data-5.0.11rc1-evahpx1.tar.gz.sha256): Open MPI 5.0.11rc1 with the EduMPI hooks, to trace your own program. `scripts/install-mpi.sh` downloads and builds it for you |
+| Linux | [`EvaHPX_0.0.5-x86_64.AppImage`](https://github.com/FuldaHPC/tool-evahpx/releases/download/v0.0.5/EvaHPX_0.0.5-x86_64.AppImage): make it executable (`chmod +x`), then start it |
+| macOS | [`EvaHPX_0.0.5.dmg`](https://github.com/FuldaHPC/tool-evahpx/releases/download/v0.0.5/EvaHPX_0.0.5.dmg): the app is not signed, see the note below |
+| Windows | [`EvaHPX_0.0.5-windows.zip`](https://github.com/FuldaHPC/tool-evahpx/releases/download/v0.0.5/EvaHPX_0.0.5-windows.zip): unpack, start `evahpx.exe` |
+| Example run files | [`EvaHPX_0.0.5_examples.zip`](https://github.com/FuldaHPC/tool-evahpx/releases/download/v0.0.5/EvaHPX_0.0.5_examples.zip), also built into the app: *File > Examples* |
+| Measuring MPI (source) | [`evahpx_mpi_data-5.0.11rc1-evahpx1.tar.gz`](https://github.com/FuldaHPC/tool-evahpx/releases/download/v0.0.5/evahpx_mpi_data-5.0.11rc1-evahpx1.tar.gz) and its [`.sha256`](https://github.com/FuldaHPC/tool-evahpx/releases/download/v0.0.5/evahpx_mpi_data-5.0.11rc1-evahpx1.tar.gz.sha256): Open MPI 5.0.11rc1 with the EduMPI hooks, to trace your own program. `scripts/install-mpi.sh` downloads and builds it for you |
 
-All releases: <https://github.com/FuldaHPC/tool-evahpx/releases>. What changed: [release notes of 0.0.6](docs/release-notes/0.0.6.md). The three viewer downloads also contain the examples.
+All releases: <https://github.com/FuldaHPC/tool-evahpx/releases>. What changed: [release notes of 0.0.5](docs/release-notes/0.0.5.md). The three viewer downloads also contain the examples.
 
 **macOS: the first start.** The app is not signed with an Apple certificate, so macOS blocks it once (it is not damaged):
 
@@ -81,7 +82,7 @@ Copy `EvaHPX.app` from the dmg to *Applications* first. This is needed only once
    5. Optional, for the worker threads: build the HPX with `--with-task-trace` and run with `evahpx-run --tasks`
       ([details](docs/tracing_guide.md#worker-threads-optional)).
 
-**Status (2026-12-25):** the viewer is released (0.0.6). The whole chain from a program to `run.csv` was tested on one
+**Status (2026-12-25):** the viewer is released (0.0.5), 0.0.6 is in preparation. The whole chain from a program to `run.csv` was tested on one
 cluster (4 nodes, 16 localities, all HPX collectives, flat and hierarchical), the recording of the worker threads on up to 4 nodes with 64 localities; macOS as a measuring system and runs without Slurm
 are not tested yet.
 
