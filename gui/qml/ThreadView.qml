@@ -284,7 +284,7 @@ Item {
     function rowAt(y) { return Math.floor((y - axisH + scrollY) / rowH); }
     function xOf(t) { return labelW + (t - viewA) / usPerPx; }
     function yOf(row) { return axisH + row * rowH - scrollY; }
-    function short(v) {       // three digits: 47.0 us, 6.31 ms, 32.7 s
+    function shortTime(v) {       // three digits: 47.0 us, 6.31 ms, 32.7 s
         return v >= 1e6 ? (v / 1e6).toPrecision(3) + " s" : v >= 1e3 ? (v / 1e3).toPrecision(3) + " ms" : v.toPrecision(3) + " us";
     }
     function fmt(v) { return win ? win.fmtUs(v) : v.toFixed(1) + " us"; }
@@ -807,7 +807,7 @@ Item {
                                 color: "#cccccc"; font.pixelSize: 11
                                 text: {
                                     const v = nrow.modelData[modelData.k];
-                                    return modelData.k === "count" || modelData.k === "pauses" ? String(v) : root.short(v);
+                                    return modelData.k === "count" || modelData.k === "pauses" ? String(v) : root.shortTime(v);
                                 }
                             }
                         }
