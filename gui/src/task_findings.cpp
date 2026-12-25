@@ -96,6 +96,8 @@ QVariantList TaskFile::findingsIn(double a0, double b0) const
     QMap<int, Loc> locs;
     QHash<quint64, qint32> nameOf;
     for (int r = 0; r < m_rows.size() && r < m_rowLoc.size(); ++r) {
+        if (!isWorker(r))
+            continue;
         Loc &l = locs[m_rowLoc[r]];
         ++l.workers;
         for (const Slice &s : m_rows[r])
@@ -156,7 +158,7 @@ QVariantList TaskFile::findingsIn(double a0, double b0) const
         const double width = span / bins;
         QVector<double> busy(bins, 0.0);
         for (int r = 0; r < m_rows.size() && r < m_rowLoc.size(); ++r) {
-            if (m_rowLoc[r] != loc)
+            if (m_rowLoc[r] != loc || !isWorker(r))
                 continue;
             double covered = a0;
             for (const Slice &s : m_rows[r]) {
@@ -495,6 +497,8 @@ QVariantList TaskFile::phases() const
     auto isAnon = [&](int name) { return m_names.value(name).startsWith(QLatin1String("<unnamed")); };
     auto isDriver = [&](int name) { return m_names.value(name).startsWith(QLatin1String("hpx_main")); };
     for (int r = 0; r < m_rows.size(); ++r) {
+        if (!isWorker(r))
+            continue;
         ++workers;
         for (const Slice &s : m_rows[r]) {
             if (s.name < 0 || s.name >= m_nameInternal.size() || m_nameInternal[s.name] || m_nameBg.value(s.name) || isDriver(s.name))

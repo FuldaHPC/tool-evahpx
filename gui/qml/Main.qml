@@ -1135,9 +1135,9 @@ ApplicationWindow {
                 text: run.error !== "" ? run.error
                     : tasks.error !== "" ? tasks.error
                     : !run.loaded && tasks.loaded ? "Tasks " + tasks.name + " - " + tasks.taskCount + " tasks in " + tasks.sliceCount + " slices on "
-                                     + tasks.rowLabels.length + " worker threads"
+                                     + tasks.workerCount + " worker threads"
                     : run.loaded ? "Run " + run.name + " - " + hpxWindow.groups.length + " groups, " + run.messages.length + " parcels"
-                                   + (tasks.loaded ? ", " + tasks.taskCount + " tasks on " + tasks.rowLabels.length + " worker threads" : "")
+                                   + (tasks.loaded ? ", " + tasks.taskCount + " tasks on " + tasks.workerCount + " worker threads" : "")
                                    + (hpxWindow.skipped > 0 ? " (" + hpxWindow.skipped + " without MPI data are not shown)" : "")
                     : ""
             }
