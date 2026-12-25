@@ -13,8 +13,8 @@ set -euo pipefail
 
 MPI_NAME=evahpx_mpi_data-5.0.11rc1-evahpx1
 MPI_TARBALL_SHA256=fec90a7f336e2e3345fa78fb6aa706e33b8c1483f9f51b36618198da380fa558
-# The tarball is a file of the EvaHPX release 0.0.6 (with its .sha256). If you have it already, give it with --tarball FILE.
-MPI_URL=https://github.com/FuldaHPC/tool-evahpx/releases/download/v0.0.6/${MPI_NAME}.tar.gz
+# The tarball is a file of the EvaHPX release 0.0.5 (with its .sha256). If you have it already, give it with --tarball FILE.
+MPI_URL=https://github.com/FuldaHPC/tool-evahpx/releases/download/v0.0.5/${MPI_NAME}.tar.gz
 
 usage() {
     cat <<USAGE
